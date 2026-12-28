@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Groove</string>
+    <string name="reminder_channel_name">Set Reminders</string>
+    <string name="reminder_channel_description">Notifies you when your Grease the Groove rest interval is complete.</string>
+</resources>
