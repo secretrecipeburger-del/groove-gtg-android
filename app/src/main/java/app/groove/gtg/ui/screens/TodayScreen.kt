@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,7 @@ import app.groove.gtg.model.HunterState
 import app.groove.gtg.model.SessionFeeling
 import app.groove.gtg.ui.WorkoutIcons
 import app.groove.gtg.ui.components.CountdownTimerDialog
+import app.groove.gtg.ui.components.QuestBurstOverlay
 import java.time.LocalDate
 
 @Composable
@@ -85,6 +88,10 @@ fun TodayScreen(
     val streak = remember(state.dailySessions, today) {
         HunterEngine.computeCurrentStreak(state.dailySessions, today)
     }
+    val shields = remember(state.dailySessions) {
+        HunterEngine.graceShieldsAvailable(state.dailySessions)
+    }
+    val quote = remember(today) { HunterEngine.dailySystemQuote(today) }
     val todayEntries = remember(state.questEntries, today) {
         state.questEntries.filter { it.epochDay == today }.associateBy { it.exerciseId }
     }
@@ -99,253 +106,287 @@ fun TodayScreen(
         label = "questProgress"
     )
 
+    var burstKey by remember { mutableIntStateOf(0) }
     var timerExercise by remember { mutableStateOf<Exercise?>(null) }
     var adjustExercise by remember { mutableStateOf<Exercise?>(null) }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Compact Hunter Status Header
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            // Compact Hunter Status Header
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = rank.rankLabel,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = rank.rankLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "LV.${rank.level} · ${rank.title}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${streak}d streak · ${rank.xpInLevel}/${rank.xpPerLevel} XP",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (shields > 0) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Shield,
+                                                    contentDescription = "Grace shields",
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "$shields",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.secondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            Column {
-                                Text(
-                                    text = "LV.${rank.level} · ${rank.title}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${streak}d daily streak · ${rank.xpInLevel}/${rank.xpPerLevel} XP",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onOpenReminderSettings)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = onOpenReminderSettings)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Alarm,
+                                            contentDescription = "Reminder time",
+                                            tint = if (state.remindersEnabled) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = HunterEngine.formatReminderTime(
+                                                state.reminderHour,
+                                                state.reminderMinute
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onToggleTheme,
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Alarm,
-                                        contentDescription = "Reminder time",
-                                        tint = if (state.remindersEnabled) {
-                                            MaterialTheme.colorScheme.primary
+                                        imageVector = if (state.darkTheme) {
+                                            Icons.Outlined.LightMode
                                         } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                            Icons.Outlined.DarkMode
                                         },
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = HunterEngine.formatReminderTime(
-                                            state.reminderHour,
-                                            state.reminderMinute
-                                        ),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        contentDescription = "Toggle theme",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = onToggleTheme,
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (state.darkTheme) {
-                                        Icons.Outlined.LightMode
-                                    } else {
-                                        Icons.Outlined.DarkMode
-                                    },
-                                    contentDescription = "Toggle theme",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
-                    }
 
-                    LinearProgressIndicator(
-                        progress = { rank.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
+                        LinearProgressIndicator(
+                            progress = { rank.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
                 }
             }
-        }
 
-        // Main SYSTEM Daily Quest Card — all 8 exercises clean & scannable with minimal scroll
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (allCleared) {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
-                )
-            ) {
-                Column(modifier = Modifier.padding(vertical = 12.dp)) {
-                    // Quest Header
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
+            // Main SYSTEM Daily Quest Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (allCleared) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = if (allCleared) "QUEST CLEARED ✓" else "SYSTEM · DAILY QUEST",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.1.sp
+                                    ),
+                                    color = if (allCleared) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(
+                                    text = "Prepare to Become Strong",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
                             Text(
-                                text = if (allCleared) "QUEST CLEARED ✓" else "SYSTEM · DAILY QUEST",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.1.sp
-                                ),
+                                text = "$doneCount / $totalCount",
+                                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
                                 color = if (allCleared) {
                                     MaterialTheme.colorScheme.secondary
                                 } else {
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.onSurface
                                 }
                             )
-                            Text(
-                                text = "Prepare to Become Strong",
-                                style = MaterialTheme.typography.titleMedium
-                            )
                         }
-                        Text(
-                            text = "$doneCount / $totalCount",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFeatureSettings = "tnum"
-                            ),
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        LinearProgressIndicator(
+                            progress = { questFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
                             color = if (allCleared) {
                                 MaterialTheme.colorScheme.secondary
                             } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    LinearProgressIndicator(
-                        progress = { questFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (allCleared) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    state.exercises.forEachIndexed { index, exercise ->
-                        val entry = todayEntries[exercise.id]
-                        QuestExerciseRow(
-                            exercise = exercise,
-                            entry = entry,
-                            onRowTap = {
-                                if (exercise.unit == ExerciseUnit.SECONDS) {
-                                    timerExercise = exercise
-                                } else {
-                                    adjustExercise = exercise
-                                }
+                                MaterialTheme.colorScheme.primary
                             },
-                            onActionTap = {
-                                if (exercise.unit == ExerciseUnit.SECONDS && entry?.isDone != true) {
-                                    timerExercise = exercise
-                                } else {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleExercise(exercise)
-                                }
-                            }
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
-                        if (index < state.exercises.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        state.exercises.forEachIndexed { index, exercise ->
+                            val entry = todayEntries[exercise.id]
+                            val willClear = !allCleared && doneCount == totalCount - 1 && entry?.isDone != true
+                            QuestExerciseRow(
+                                exercise = exercise,
+                                entry = entry,
+                                onRowTap = {
+                                    if (exercise.unit == ExerciseUnit.SECONDS) {
+                                        timerExercise = exercise
+                                    } else {
+                                        adjustExercise = exercise
+                                    }
+                                },
+                                onActionTap = {
+                                    if (exercise.unit == ExerciseUnit.SECONDS && entry?.isDone != true) {
+                                        timerExercise = exercise
+                                    } else {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (willClear) burstKey++
+                                        onToggleExercise(exercise)
+                                    }
+                                }
                             )
+                            if (index < state.exercises.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Post-Workout Feedback & Auto-Adjustment Card
-        item {
-            AnimatedVisibility(
-                visible = allCleared || todaySession?.feeling != null || doneCount >= (totalCount / 2).coerceAtLeast(1),
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                DailyFeedbackCard(
-                    existingFeeling = todaySession?.feeling,
-                    adjustmentSummary = todaySession?.adjustmentSummary,
-                    allCleared = allCleared,
-                    onSelectFeeling = { feeling ->
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSubmitFeeling(feeling)
-                    }
+            // Post-Workout Feedback Card
+            item {
+                AnimatedVisibility(
+                    visible = allCleared || todaySession?.feeling != null || doneCount >= (totalCount / 2).coerceAtLeast(1),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    DailyFeedbackCard(
+                        existingFeeling = todaySession?.feeling,
+                        adjustmentSummary = todaySession?.adjustmentSummary,
+                        allCleared = allCleared,
+                        onSelectFeeling = { feeling ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSubmitFeeling(feeling)
+                        }
+                    )
+                }
+            }
+
+            // Subtle daily system discipline quote
+            item {
+                Text(
+                    text = "“$quote”",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
+
+            item { Spacer(modifier = Modifier.height(6.dp)) }
         }
 
-        item { Spacer(modifier = Modifier.height(8.dp)) }
+        QuestBurstOverlay(triggerKey = burstKey)
     }
 
     timerExercise?.let { ex ->
@@ -353,6 +394,9 @@ fun TodayScreen(
             exercise = ex,
             onDismiss = { timerExercise = null },
             onComplete = { secondsDone ->
+                if (!allCleared && doneCount == totalCount - 1 && secondsDone >= ex.dailyTarget) {
+                    burstKey++
+                }
                 onUpdateProgress(ex, secondsDone, secondsDone >= ex.dailyTarget)
                 timerExercise = null
             }
@@ -366,6 +410,9 @@ fun TodayScreen(
             initialReps = currentEntry?.completedValue ?: ex.dailyTarget,
             onDismiss = { adjustExercise = null },
             onSave = { reps ->
+                if (!allCleared && doneCount == totalCount - 1 && reps >= ex.dailyTarget) {
+                    burstKey++
+                }
                 onUpdateProgress(ex, reps, reps >= ex.dailyTarget)
                 adjustExercise = null
             }
@@ -398,7 +445,7 @@ private fun QuestExerciseRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onRowTap)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -466,7 +513,6 @@ private fun QuestExerciseRow(
             }
         }
 
-        // Right quick action: Play Timer (for timed holds) or Check Circle
         if (exercise.unit == ExerciseUnit.SECONDS && !isDone) {
             Surface(
                 modifier = Modifier
@@ -566,11 +612,11 @@ private fun DailyFeedbackCard(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (allCleared) "Quest Cleared! How did it feel?" else "Done early? Rate today's difficulty",
+                        text = if (allCleared) "Quest Cleared! How did it feel?" else "Rate today's difficulty",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Tomorrow's daily counts auto-adjust safely for no-rest-day training.",
+                        text = "Tomorrow's targets auto-adjust safely for daily training.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

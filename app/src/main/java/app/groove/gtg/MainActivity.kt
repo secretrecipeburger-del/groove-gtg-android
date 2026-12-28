@@ -1,6 +1,7 @@
 package app.groove.gtg
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,12 +10,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -32,21 +39,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.groove.gtg.model.HunterEngine
 import app.groove.gtg.notifications.ReminderScheduler
 import app.groove.gtg.ui.GtgViewModel
 import app.groove.gtg.ui.screens.ExercisesScreen
 import app.groove.gtg.ui.screens.HistoryScreen
+import app.groove.gtg.ui.screens.SettingsScreen
 import app.groove.gtg.ui.screens.TodayScreen
 import app.groove.gtg.ui.theme.GrooveTheme
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 private enum class GrooveTab(val label: String, val icon: ImageVector) {
     QUEST("Quest", Icons.Outlined.CheckBox),
-    WORKOUT("Workout", Icons.Outlined.Tune),
-    STATS("Stats", Icons.Outlined.BarChart)
+    WORKOUT("Workout", Icons.Outlined.FitnessCenter),
+    STATS("Stats", Icons.Outlined.BarChart),
+    SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +77,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
+    val levelUpNotice by viewModel.levelUpNotice.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -81,6 +95,19 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
                     "Notification permission denied"
                 }
             )
+        }
+    }
+
+    val createCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val ok = viewModel.exportCsvToUri(uri)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (ok) "CSV saved successfully!" else "Could not save CSV file"
+                )
+            }
         }
     }
 
@@ -105,6 +132,30 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
             snackbarHostState.showSnackbar(
                 "Daily alarm enabled for ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}"
             )
+        }
+    }
+
+    fun shareCsvFile() {
+        val file = viewModel.prepareCsvFileForShare()
+        if (file == null) {
+            scope.launch { snackbarHostState.showSnackbar("Could not prepare CSV file") }
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Groove Daily Workout Logs")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share CSV Logs"))
+        }.onFailure {
+            scope.launch { snackbarHostState.showSnackbar("No app available to share CSV") }
         }
     }
 
@@ -161,7 +212,7 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
                         }
                     },
                     onToggleTheme = viewModel::toggleTheme,
-                    onOpenReminderSettings = { currentTab = GrooveTab.WORKOUT },
+                    onOpenReminderSettings = { currentTab = GrooveTab.SETTINGS },
                     modifier = contentModifier
                 )
 
@@ -184,9 +235,68 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
 
                 GrooveTab.STATS -> HistoryScreen(
                     state = state,
+                    onAdjustBodyOffset = viewModel::adjustBodyVisualOffset,
+                    modifier = contentModifier
+                )
+
+                GrooveTab.SETTINGS -> SettingsScreen(
+                    state = state,
+                    onUpdateBodyMetrics = viewModel::updateBodyMetrics,
+                    onAdjustBodyOffset = viewModel::adjustBodyVisualOffset,
+                    onSetProgressionSpeed = viewModel::setProgressionSpeed,
+                    onSetReminderTime = { h, m ->
+                        viewModel.setReminderTime(h, m)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Daily alarm updated to ${HunterEngine.formatReminderTime(h, m)}"
+                            )
+                        }
+                    },
+                    onToggleReminders = ::toggleReminders,
+                    onToggleTheme = viewModel::toggleTheme,
+                    onSetAutoSaveCsv = viewModel::setAutoSaveCsv,
+                    onExportCsv = {
+                        createCsvLauncher.launch("groove_logs_${LocalDate.now()}.csv")
+                    },
+                    onShareCsv = ::shareCsvFile,
+                    onResetProgress = {
+                        viewModel.resetProgress()
+                        scope.launch { snackbarHostState.showSnackbar("Progress reset") }
+                    },
                     modifier = contentModifier
                 )
             }
+        }
+
+        levelUpNotice?.let { notice ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissLevelUpNotice,
+                title = {
+                    Text(
+                        text = "SYSTEM · LEVEL UP!",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "You reached Level ${notice.newLevel} (${notice.rankLabel})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Title unlocked: ${notice.title}. Keep showing up at ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = viewModel::dismissLevelUpNotice) {
+                        Text("Continue")
+                    }
+                }
+            )
         }
     }
 }

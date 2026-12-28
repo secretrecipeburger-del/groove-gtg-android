@@ -1,6 +1,9 @@
 package app.groove.gtg.model
 
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
@@ -12,6 +15,22 @@ object HunterEngine {
     const val XP_QUEST_CLEAR_BONUS = 50
     const val XP_FEEDBACK_BONUS = 10
     const val XP_PER_LEVEL = 200
+
+    private val systemQuotes = listOf(
+        "Small daily signals beat heroic once-a-week exhaustion.",
+        "Clean form today programs stronger reps tomorrow.",
+        "The System rewards showing up, especially when motivation is quiet.",
+        "Leave ego at the door — let micro-progression do the heavy lifting.",
+        "Every completed quest rewires your nervous system one step higher.",
+        "Discipline compounds faster than soreness.",
+        "Win today's 3:00 PM block. Tomorrow takes care of itself.",
+        "Sub-maximal quality builds steel tendons for daily training."
+    )
+
+    fun dailySystemQuote(epochDay: Long): String {
+        val index = ((epochDay % systemQuotes.size) + systemQuotes.size).toInt() % systemQuotes.size
+        return systemQuotes[index]
+    }
 
     fun defaultExercises(todayEpochDay: Long = LocalDate.now().toEpochDay()): List<Exercise> = listOf(
         Exercise(
@@ -110,10 +129,13 @@ object HunterEngine {
             questEntries = emptyList(),
             dailySessions = emptyList(),
             totalXp = 0,
-            reminderHour = 15, // 3:00 PM daily default
+            reminderHour = 15,
             reminderMinute = 0,
             remindersEnabled = true,
-            darkTheme = true
+            darkTheme = true,
+            bodyProfile = BodyProfile(),
+            progressionSpeed = ProgressionSpeed.BALANCED,
+            autoSaveCsv = true
         )
     }
 
@@ -126,11 +148,11 @@ object HunterEngine {
             level >= 15 -> "A-RANK" to "Elite Vanguard"
             level >= 10 -> "B-RANK" to "Iron Body"
             level >= 6 -> "C-RANK" to "Rising Fighter"
-            level >= 3 -> "D-Rank" to "Steady Grinder"
+            level >= 3 -> "D-RANK" to "Steady Grinder"
             else -> "E-RANK" to "Awakened Hunter"
         }
         return HunterRankInfo(
-            rankLabel = rank.uppercase(Locale.US),
+            rankLabel = rank,
             title = title,
             level = level,
             xpInLevel = xpInLevel,
@@ -139,13 +161,16 @@ object HunterEngine {
         )
     }
 
-    /**
-     * Adjusts an exercise's next daily target safely for 7-day continuous training (no rest days).
-     */
+    fun graceShieldsAvailable(sessions: List<DailySessionLog>): Int {
+        val cleared = sessions.count { it.clearedAll }
+        return (cleared / 7).coerceAtMost(2)
+    }
+
     fun computeAdjustment(
         exercise: Exercise,
         feeling: SessionFeeling,
-        todayEpochDay: Long
+        todayEpochDay: Long,
+        speed: ProgressionSpeed = ProgressionSpeed.BALANCED
     ): Pair<Exercise, AdjustmentResult> {
         val old = exercise.dailyTarget
         var nextStreak = exercise.perfectStreak
@@ -155,19 +180,28 @@ object HunterEngine {
             SessionFeeling.EASY -> {
                 nextStreak = 0
                 delta = when {
-                    exercise.unit == ExerciseUnit.SECONDS -> 5
-                    old >= 15 -> 2
-                    else -> 1
+                    exercise.unit == ExerciseUnit.SECONDS ->
+                        if (speed == ProgressionSpeed.GENTLE) 3 else 5
+                    old >= 15 -> when (speed) {
+                        ProgressionSpeed.GENTLE -> 1
+                        ProgressionSpeed.BALANCED -> 2
+                        ProgressionSpeed.STEADY -> 3
+                    }
+                    else -> if (speed == ProgressionSpeed.STEADY && old >= 10) 2 else 1
                 }
             }
 
             SessionFeeling.PERFECT -> {
                 nextStreak += 1
-                // Gentle micro-progression calibrated for DAILY training (no rest days)
-                val intervalDays = when {
+                val baseInterval = when {
                     exercise.unit == ExerciseUnit.SECONDS -> 2
                     old >= 15 -> 2
-                    else -> 3 // Harder pulls/chins/pike need slower tendon adaptation
+                    else -> 3
+                }
+                val intervalDays = when (speed) {
+                    ProgressionSpeed.GENTLE -> baseInterval + 1
+                    ProgressionSpeed.BALANCED -> baseInterval
+                    ProgressionSpeed.STEADY -> (baseInterval - 1).coerceAtLeast(1)
                 }
                 if (nextStreak >= intervalDays) {
                     nextStreak = 0
@@ -194,7 +228,7 @@ object HunterEngine {
         val updatedHistory = (exercise.targetHistory.filterNot { it.epochDay == todayEpochDay + 1 } +
             TargetRecord(todayEpochDay + 1, newTarget))
             .sortedBy { it.epochDay }
-            .takeLast(60)
+            .takeLast(120)
 
         val updatedExercise = exercise.copy(
             dailyTarget = newTarget,
@@ -226,7 +260,7 @@ object HunterEngine {
             state.exercises
         } else {
             state.exercises.map { ex ->
-                val (nextEx, result) = computeAdjustment(ex, feeling, todayEpochDay)
+                val (nextEx, result) = computeAdjustment(ex, feeling, todayEpochDay, state.progressionSpeed)
                 results.add(result)
                 nextEx
             }
@@ -314,11 +348,10 @@ object HunterEngine {
         return best
     }
 
-    /**
-     * Conservative daily-mode growth rate (units/day) calibrated for 7-day/week training.
-     * Uses measured target history when available (>=7 day span), otherwise gentle micro-progression.
-     */
-    fun dailyGrowthRate(exercise: Exercise): Float {
+    fun dailyGrowthRate(
+        exercise: Exercise,
+        speed: ProgressionSpeed = ProgressionSpeed.BALANCED
+    ): Float {
         val sorted = exercise.targetHistory.sortedBy { it.epochDay }
         if (sorted.size >= 2) {
             val first = sorted.first()
@@ -331,21 +364,23 @@ object HunterEngine {
                 return measured.coerceIn(0.08f, cap)
             }
         }
-        return when {
-            exercise.unit == ExerciseUnit.SECONDS -> 1.1f // ~+30s/month at steady daily pace
-            exercise.dailyTarget >= 15 -> 0.40f          // ~+12 reps/month (micro-load)
-            else -> 0.16f                                // ~+5 reps/month for pulls/chins/pike
+        val base = when {
+            exercise.unit == ExerciseUnit.SECONDS -> 1.1f
+            exercise.dailyTarget >= 15 -> 0.40f
+            else -> 0.16f
         }
+        return base * speed.rateMultiplier
     }
 
     fun buildProjectionPoints(
         exercise: Exercise,
         todayEpochDay: Long,
-        horizonDays: Int = 60
+        horizonDays: Int = 90,
+        speed: ProgressionSpeed = ProgressionSpeed.BALANCED
     ): List<ProjectionPoint> {
         val history = exercise.targetHistory
             .sortedBy { it.epochDay }
-            .takeLast(12)
+            .takeLast(30)
 
         val actuals = if (history.isEmpty()) {
             listOf(ProjectionPoint(0, exercise.dailyTarget.toFloat(), false))
@@ -360,15 +395,17 @@ object HunterEngine {
         }
 
         val current = exercise.dailyTarget.toFloat()
-        val rate = dailyGrowthRate(exercise)
+        val rate = dailyGrowthRate(exercise, speed)
         val bridge = if (actuals.last().dayOffset < 0) {
             listOf(ProjectionPoint(0, current, false))
         } else emptyList()
 
-        val steps = listOf(14, 30, 45, horizonDays).distinct().sorted()
+        val steps = listOf(14, 30, 45, 60, 75, horizonDays)
+            .filter { it <= horizonDays }
+            .distinct()
+            .sorted()
         val forecasts = steps.map { day ->
-            // Gentle taper past day 30 for realistic daily adaptation
-            val effDays = if (day <= 30) day.toFloat() else 30f + (day - 30) * 0.75f
+            val effDays = if (day <= 30) day.toFloat() else 30f + (day - 30) * 0.72f
             ProjectionPoint(
                 dayOffset = day,
                 value = current + rate * effDays,
@@ -378,20 +415,24 @@ object HunterEngine {
         return actuals + bridge + forecasts
     }
 
-    fun estimateDaysToGoal(exercise: Exercise): Int? {
+    fun estimateDaysToGoal(
+        exercise: Exercise,
+        speed: ProgressionSpeed = ProgressionSpeed.BALANCED
+    ): Int? {
         val goal = exercise.goalTarget ?: return null
         if (goal <= exercise.dailyTarget) return 0
-        val rate = dailyGrowthRate(exercise).coerceAtLeast(0.08f)
-        val rem = (goal - exercise.dailyTarget).toFloat()
-        return ceil(rem / rate).toInt().coerceAtMost(365)
+        val rate = dailyGrowthRate(exercise, speed).coerceAtLeast(0.08f)
+        return ceil((goal - exercise.dailyTarget).toFloat() / rate).toInt().coerceAtMost(365)
     }
 
-    fun build28DayHeatmap(
+    fun buildScrollableCalendar(
         sessions: List<DailySessionLog>,
-        todayEpochDay: Long
+        todayEpochDay: Long,
+        weeks: Int = 16
     ): List<HeatmapDay> {
+        val totalDays = weeks.coerceIn(4, 24) * 7
         val map = sessions.associateBy { it.epochDay }
-        return (27 downTo 0).map { offset ->
+        return ((totalDays - 1) downTo 0).map { offset ->
             val day = todayEpochDay - offset
             val session = map[day]
             val done = session?.completedCount ?: 0
@@ -433,6 +474,236 @@ object HunterEngine {
         }
     }
 
+    fun buildRadarMetrics(state: HunterState, todayEpochDay: Long): List<RadarMetric> {
+        val stats = buildCategoryStats(state, todayEpochDay).associateBy { it.category }
+        val streak = computeCurrentStreak(state.dailySessions, todayEpochDay)
+        val cleared = state.dailySessions.count { it.clearedAll }
+        val disciplineScore = ((streak * 0.08f) + (cleared * 0.03f) + 0.18f).coerceIn(0.15f, 1f)
+
+        fun catVal(cat: ExerciseCategory): Float {
+            val pct = stats[cat]?.progressPercent ?: 15
+            return (pct / 100f).coerceIn(0.15f, 1f)
+        }
+
+        return listOf(
+            RadarMetric("STR", "Push", catVal(ExerciseCategory.PUSH)),
+            RadarMetric("PULL", "Pull", catVal(ExerciseCategory.PULL)),
+            RadarMetric("AGI", "Legs", catVal(ExerciseCategory.LEGS)),
+            RadarMetric("VIT", "Core", catVal(ExerciseCategory.CORE)),
+            RadarMetric("DISC", "Focus", disciplineScore)
+        )
+    }
+
+    fun computeBmi(weightKg: Float, heightCm: Float): Float {
+        val meters = (heightCm.coerceIn(120f, 230f)) / 100f
+        return weightKg.coerceIn(30f, 200f) / (meters * meters)
+    }
+
+    fun bmiCategory(bmi: Float): String = when {
+        bmi < 18.5f -> "Lean / Light"
+        bmi < 25f -> "Balanced"
+        bmi < 30f -> "Solid / Heavy"
+        else -> "Power Build"
+    }
+
+    fun buildBodySimulation(
+        state: HunterState,
+        todayEpochDay: Long,
+        previewDays: Int = 0
+    ): BodySimulation {
+        val bmi = computeBmi(state.bodyProfile.weightKg, state.bodyProfile.heightCm)
+        val rank = rankInfo(state.totalXp)
+        val stats = buildCategoryStats(state, todayEpochDay).associateBy { it.category }
+
+        val futureGain = (previewDays / 180f) * 0.48f
+        val offsetGain = state.bodyProfile.visualBuildOffset * 0.09f
+        val baseProgress = stats.values.map { it.progressPercent / 100f }.average().toFloat().takeIf { !it.isNaN() } ?: 0.1f
+
+        val pushScore = (((stats[ExerciseCategory.PUSH]?.progressPercent ?: 15) / 100f) + futureGain + offsetGain).coerceIn(0f, 1.3f)
+        val pullScore = (((stats[ExerciseCategory.PULL]?.progressPercent ?: 15) / 100f) + futureGain + offsetGain).coerceIn(0f, 1.3f)
+        val legsScore = (((stats[ExerciseCategory.LEGS]?.progressPercent ?: 15) / 100f) + futureGain + offsetGain).coerceIn(0f, 1.3f)
+        val coreScore = (((stats[ExerciseCategory.CORE]?.progressPercent ?: 15) / 100f) + futureGain + offsetGain).coerceIn(0f, 1.3f)
+
+        val bmiFrameShift = ((bmi - 22f) / 28f).coerceIn(-0.18f, 0.28f)
+        val rawStage = 1f + (baseProgress * 5f) + (rank.level * 0.22f) + (futureGain * 7f) + (state.bodyProfile.visualBuildOffset * 0.7f)
+        val stage = rawStage.roundToInt().coerceIn(1, 10)
+
+        val buildLabel = when {
+            stage >= 9 -> "Peak Calisthenics"
+            stage >= 7 -> "Athletic V-Taper"
+            stage >= 5 -> "Defined Frame"
+            stage >= 3 -> "Toning Up"
+            else -> "Starting Frame"
+        }
+
+        return BodySimulation(
+            stage = stage,
+            bmi = bmi,
+            bmiLabel = bmiCategory(bmi),
+            buildLabel = buildLabel,
+            previewDays = previewDays,
+            shoulderFactor = (0.94f + pushScore * 0.18f + pullScore * 0.14f + bmiFrameShift * 0.35f).coerceIn(0.84f, 1.38f),
+            armFactor = (0.90f + pushScore * 0.20f + pullScore * 0.16f + bmiFrameShift * 0.35f).coerceIn(0.80f, 1.40f),
+            chestFactor = (0.92f + pushScore * 0.20f + bmiFrameShift * 0.4f).coerceIn(0.82f, 1.38f),
+            waistFactor = (1.02f + bmiFrameShift * 0.75f - coreScore * 0.11f).coerceIn(0.80f, 1.32f),
+            legFactor = (0.94f + legsScore * 0.20f + bmiFrameShift * 0.45f).coerceIn(0.82f, 1.38f),
+            coreDefinition = (0.18f + coreScore * 0.65f + (stage / 18f)).coerceIn(0.10f, 1.0f)
+        )
+    }
+
+    fun buildAchievements(state: HunterState, todayEpochDay: Long): List<AchievementItem> {
+        val totalDoneEntries = state.questEntries.count { it.isDone }
+        val clearedDays = state.dailySessions.count { it.clearedAll }
+        val bestStreak = computeBestStreak(state.dailySessions)
+        val ratedDays = state.dailySessions.count { it.feeling != null }
+        val pushupsMax = state.exercises.find { it.id == "ex_pushups" }?.dailyTarget ?: 0
+        val pullupsMax = state.exercises.find { it.id == "ex_pullups" }?.dailyTarget ?: 0
+        val plankMax = state.exercises.find { it.id == "ex_plank" }?.dailyTarget ?: 0
+        val rank = rankInfo(state.totalXp)
+
+        return listOf(
+            AchievementItem(
+                id = "first_quest",
+                title = "First Blood",
+                subtitle = "Complete your first exercise",
+                currentText = "${totalDoneEntries.coerceAtMost(1)} / 1",
+                progress = if (totalDoneEntries >= 1) 1f else 0f,
+                unlocked = totalDoneEntries >= 1,
+                xpReward = 25
+            ),
+            AchievementItem(
+                id = "day_clear",
+                title = "Daily Hunter",
+                subtitle = "Clear all exercises in one day",
+                currentText = "${clearedDays.coerceAtMost(1)} / 1",
+                progress = if (clearedDays >= 1) 1f else 0f,
+                unlocked = clearedDays >= 1,
+                xpReward = 50
+            ),
+            AchievementItem(
+                id = "streak_7",
+                title = "7-Day Iron Will",
+                subtitle = "Train 7 consecutive days",
+                currentText = "${bestStreak.coerceAtMost(7)} / 7d",
+                progress = (bestStreak / 7f).coerceIn(0f, 1f),
+                unlocked = bestStreak >= 7,
+                xpReward = 100
+            ),
+            AchievementItem(
+                id = "streak_30",
+                title = "Shadow Discipline",
+                subtitle = "Hit a 30-day unbroken streak",
+                currentText = "${bestStreak.coerceAtMost(30)} / 30d",
+                progress = (bestStreak / 30f).coerceIn(0f, 1f),
+                unlocked = bestStreak >= 30,
+                xpReward = 250
+            ),
+            AchievementItem(
+                id = "calibrated_5",
+                title = "Tuned Engine",
+                subtitle = "Rate 5 sessions Easy/Perfect/Hard",
+                currentText = "${ratedDays.coerceAtMost(5)} / 5",
+                progress = (ratedDays / 5f).coerceIn(0f, 1f),
+                unlocked = ratedDays >= 5,
+                xpReward = 75
+            ),
+            AchievementItem(
+                id = "rank_d",
+                title = "D-Rank Awakening",
+                subtitle = "Reach Hunter Level 3",
+                currentText = "LV.${rank.level.coerceAtMost(3)} / 3",
+                progress = (rank.level / 3f).coerceIn(0f, 1f),
+                unlocked = rank.level >= 3,
+                xpReward = 100
+            ),
+            AchievementItem(
+                id = "push_40",
+                title = "Push-up Vanguard",
+                subtitle = "Reach 40 daily push-ups",
+                currentText = "$pushupsMax / 40",
+                progress = (pushupsMax / 40f).coerceIn(0f, 1f),
+                unlocked = pushupsMax >= 40,
+                xpReward = 120
+            ),
+            AchievementItem(
+                id = "pull_10",
+                title = "10 Pull-up Club",
+                subtitle = "Reach 10 daily pull-ups",
+                currentText = "$pullupsMax / 10",
+                progress = (pullupsMax / 10f).coerceIn(0f, 1f),
+                unlocked = pullupsMax >= 10,
+                xpReward = 150
+            ),
+            AchievementItem(
+                id = "plank_90",
+                title = "Core of Steel",
+                subtitle = "Hold a 90s daily plank",
+                currentText = "${plankMax}s / 90s",
+                progress = (plankMax / 90f).coerceIn(0f, 1f),
+                unlocked = plankMax >= 90,
+                xpReward = 120
+            )
+        )
+    }
+
+    fun personalRecords(state: HunterState): List<PersonalRecord> {
+        return state.exercises.map { ex ->
+            val maxLogged = state.questEntries
+                .filter { it.exerciseId == ex.id }
+                .maxOfOrNull { it.completedValue } ?: 0
+            val best = max(ex.dailyTarget, maxLogged)
+            PersonalRecord(
+                exerciseId = ex.id,
+                name = ex.name,
+                iconKey = ex.iconKey,
+                bestValue = best,
+                unit = ex.unit
+            )
+        }
+    }
+
+    fun generateCsv(state: HunterState): String {
+        val sb = StringBuilder()
+        sb.appendLine("date,exercise,category,unit,target,completed,done,session_feeling,xp_earned,timestamp")
+        val exMap = state.exercises.associateBy { it.id }
+        val sessMap = state.dailySessions.associateBy { it.epochDay }
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+        val sortedEntries = state.questEntries.sortedWith(
+            compareBy<DailyQuestEntry> { it.epochDay }.thenBy { it.timestampMillis }
+        )
+
+        sortedEntries.forEach { entry ->
+            val ex = exMap[entry.exerciseId]
+            val date = LocalDate.ofEpochDay(entry.epochDay).toString()
+            val exName = (ex?.name ?: entry.exerciseId).replace(",", " ")
+            val category = ex?.category?.label ?: "Custom"
+            val unit = ex?.unit?.shortLabel ?: "reps"
+            val feeling = sessMap[entry.epochDay]?.feeling?.label ?: ""
+            val xp = sessMap[entry.epochDay]?.xpEarned ?: 0
+            val ts = if (entry.timestampMillis > 0L) {
+                Instant.ofEpochMilli(entry.timestampMillis)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalTime()
+                    .format(timeFmt)
+            } else ""
+
+            sb.appendLine("$date,\"$exName\",$category,$unit,${entry.targetAtTime},${entry.completedValue},${entry.isDone},$feeling,$xp,$ts")
+        }
+
+        // Also include session-only summaries if no entries exist on a day
+        val entryDays = sortedEntries.map { it.epochDay }.toSet()
+        state.dailySessions
+            .filter { it.epochDay !in entryDays }
+            .sortedBy { it.epochDay }
+            .forEach { s ->
+                val date = LocalDate.ofEpochDay(s.epochDay).toString()
+                sb.appendLine("$date,\"Daily Summary\",ALL,sets,${s.totalCount},${s.completedCount},${s.clearedAll},${s.feeling?.label ?: ""},${s.xpEarned},")
+            }
+
+        return sb.toString()
+    }
+
     fun formatTarget(value: Int, unit: ExerciseUnit): String {
         return if (unit == ExerciseUnit.SECONDS) {
             if (value >= 60 && value % 60 == 0) {
@@ -449,17 +720,12 @@ object HunterEngine {
 
     fun formatTimer(seconds: Int): String {
         val s = seconds.coerceAtLeast(0)
-        val m = s / 60
-        val r = s % 60
-        return String.format(Locale.US, "%02d:%02d", m, r)
+        return String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
     }
 
     fun formatReminderTime(hour24: Int, minute: Int): String {
         val amPm = if (hour24 >= 12) "PM" else "AM"
-        val h12 = when (val mod = hour24 % 12) {
-            0 -> 12
-            else -> mod
-        }
+        val h12 = if (hour24 % 12 == 0) 12 else hour24 % 12
         return String.format(Locale.US, "%d:%02d %s", h12, minute, amPm)
     }
 }

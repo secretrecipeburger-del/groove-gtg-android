@@ -9,7 +9,7 @@ enum class ExerciseUnit(val label: String, val shortLabel: String) {
 
 enum class ExerciseCategory(val label: String, val hunterStat: String) {
     PUSH("Push", "STR"),
-    PULL("Pull", "BACK"),
+    PULL("Pull", "PULL"),
     LEGS("Legs", "AGI"),
     CORE("Core", "VIT")
 }
@@ -19,6 +19,18 @@ enum class SessionFeeling(val label: String, val subtitle: String) {
     PERFECT("Perfect", "Steady daily micro-progression"),
     HARD("Hard", "Auto-ease tomorrow to recover")
 }
+
+enum class ProgressionSpeed(val label: String, val subtitle: String, val rateMultiplier: Float) {
+    GENTLE("Gentle", "Slower pace, extra joint recovery", 0.7f),
+    BALANCED("Balanced", "Ideal daily 7d/wk progression", 1.0f),
+    STEADY("Steady", "Slightly faster when feeling strong", 1.25f)
+}
+
+data class BodyProfile(
+    val weightKg: Float = 70f,
+    val heightCm: Float = 173f,
+    val visualBuildOffset: Int = 0 // -3 (slimmer) .. 0 (BMI baseline) .. +5 (more muscular)
+)
 
 data class TargetRecord(
     val epochDay: Long,
@@ -96,6 +108,44 @@ data class CategoryStat(
     val completedToday: Int
 )
 
+data class RadarMetric(
+    val code: String,
+    val label: String,
+    val value: Float // 0.0..1.0
+)
+
+data class AchievementItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val currentText: String,
+    val progress: Float, // 0..1
+    val unlocked: Boolean,
+    val xpReward: Int
+)
+
+data class BodySimulation(
+    val stage: Int, // 1..10
+    val bmi: Float,
+    val bmiLabel: String,
+    val buildLabel: String,
+    val previewDays: Int,
+    val shoulderFactor: Float, // width scale
+    val armFactor: Float,
+    val chestFactor: Float,
+    val waistFactor: Float,
+    val legFactor: Float,
+    val coreDefinition: Float // 0..1
+)
+
+data class PersonalRecord(
+    val exerciseId: String,
+    val name: String,
+    val iconKey: String,
+    val bestValue: Int,
+    val unit: ExerciseUnit
+)
+
 data class HunterState(
     val exercises: List<Exercise>,
     val questEntries: List<DailyQuestEntry>,
@@ -104,5 +154,9 @@ data class HunterState(
     val reminderHour: Int = 15,
     val reminderMinute: Int = 0,
     val remindersEnabled: Boolean = true,
-    val darkTheme: Boolean = true
+    val darkTheme: Boolean = true,
+    val bodyProfile: BodyProfile = BodyProfile(),
+    val progressionSpeed: ProgressionSpeed = ProgressionSpeed.BALANCED,
+    val autoSaveCsv: Boolean = true,
+    val lastCsvExportMillis: Long? = null
 )

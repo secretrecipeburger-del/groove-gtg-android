@@ -1,6 +1,7 @@
 package app.groove.gtg.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import app.groove.gtg.data.GtgStorage
 import app.groove.gtg.model.AdjustmentResult
@@ -11,19 +12,30 @@ import app.groove.gtg.model.ExerciseCategory
 import app.groove.gtg.model.ExerciseUnit
 import app.groove.gtg.model.HunterEngine
 import app.groove.gtg.model.HunterState
+import app.groove.gtg.model.ProgressionSpeed
 import app.groove.gtg.model.SessionFeeling
 import app.groove.gtg.model.TargetRecord
 import app.groove.gtg.notifications.ReminderScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.time.LocalDate
+
+data class LevelUpNotice(
+    val newLevel: Int,
+    val rankLabel: String,
+    val title: String
+)
 
 class GtgViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = GtgStorage(application)
 
     private val _state = MutableStateFlow(storage.load())
     val state: StateFlow<HunterState> = _state.asStateFlow()
+
+    private val _levelUpNotice = MutableStateFlow<LevelUpNotice?>(null)
+    val levelUpNotice: StateFlow<LevelUpNotice?> = _levelUpNotice.asStateFlow()
 
     init {
         val current = _state.value
@@ -36,9 +48,31 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun commit(updated: HunterState) {
-        _state.value = updated
-        storage.save(updated)
+    fun dismissLevelUpNotice() {
+        _levelUpNotice.value = null
+    }
+
+    private fun commit(updated: HunterState, exportCsv: Boolean = false) {
+        val oldRank = HunterEngine.rankInfo(_state.value.totalXp)
+        val newRank = HunterEngine.rankInfo(updated.totalXp)
+
+        var finalState = updated
+        if (exportCsv && updated.autoSaveCsv) {
+            val file = storage.writeAutoCsv(updated)
+            if (file != null) {
+                finalState = updated.copy(lastCsvExportMillis = System.currentTimeMillis())
+            }
+        }
+        _state.value = finalState
+        storage.save(finalState)
+
+        if (newRank.level > oldRank.level) {
+            _levelUpNotice.value = LevelUpNotice(
+                newLevel = newRank.level,
+                rankLabel = newRank.rankLabel,
+                title = newRank.title
+            )
+        }
     }
 
     fun toggleQuestItem(exercise: Exercise): Boolean {
@@ -52,14 +86,6 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             exercise = exercise,
             completedValue = if (markDone) exercise.dailyTarget else 0,
             isDone = markDone
-        )
-    }
-
-    fun completeTimedExercise(exercise: Exercise, secondsCompleted: Int): Boolean {
-        return updateQuestProgress(
-            exercise = exercise,
-            completedValue = secondsCompleted.coerceAtLeast(1),
-            isDone = secondsCompleted >= exercise.dailyTarget
         )
     }
 
@@ -115,7 +141,8 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
                 questEntries = nextEntries,
                 dailySessions = nextSessions.sortedBy { it.epochDay },
                 totalXp = (current.totalXp + xpDelta).coerceAtLeast(0)
-            )
+            ),
+            exportCsv = true
         )
         return nowClearedAll && !wasClearedAll
     }
@@ -127,7 +154,7 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             todayEpochDay = today,
             feeling = feeling
         )
-        commit(nextState)
+        commit(nextState, exportCsv = true)
         return results to xpBonus
     }
 
@@ -153,8 +180,7 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             goalTarget = goalTarget?.takeIf { it > 0 },
             targetHistory = listOf(TargetRecord(today, safeTarget))
         )
-        val current = _state.value
-        commit(current.copy(exercises = current.exercises + exercise))
+        commit(_state.value.copy(exercises = _state.value.exercises + exercise))
     }
 
     fun updateExercise(
@@ -170,8 +196,7 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanName.isEmpty()) return
         val today = LocalDate.now().toEpochDay()
         val safeTarget = dailyTarget.coerceAtLeast(1)
-        val current = _state.value
-        val updated = current.exercises.map { ex ->
+        val updated = _state.value.exercises.map { ex ->
             if (ex.id == exerciseId) {
                 val history = (ex.targetHistory.filterNot { it.epochDay == today } +
                     TargetRecord(today, safeTarget)).sortedBy { it.epochDay }
@@ -188,7 +213,7 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
                 ex
             }
         }
-        commit(current.copy(exercises = updated))
+        commit(_state.value.copy(exercises = updated))
     }
 
     fun deleteExercise(exerciseId: String) {
@@ -199,6 +224,52 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
                 questEntries = current.questEntries.filterNot { it.exerciseId == exerciseId }
             )
         )
+    }
+
+    fun updateBodyMetrics(weightKg: Float, heightCm: Float) {
+        val current = _state.value
+        commit(
+            current.copy(
+                bodyProfile = current.bodyProfile.copy(
+                    weightKg = weightKg.coerceIn(30f, 200f),
+                    heightCm = heightCm.coerceIn(120f, 230f)
+                )
+            )
+        )
+    }
+
+    fun adjustBodyVisualOffset(delta: Int) {
+        val current = _state.value
+        val nextOffset = (current.bodyProfile.visualBuildOffset + delta).coerceIn(-3, 5)
+        commit(
+            current.copy(
+                bodyProfile = current.bodyProfile.copy(visualBuildOffset = nextOffset)
+            )
+        )
+    }
+
+    fun setProgressionSpeed(speed: ProgressionSpeed) {
+        commit(_state.value.copy(progressionSpeed = speed))
+    }
+
+    fun setAutoSaveCsv(enabled: Boolean) {
+        commit(_state.value.copy(autoSaveCsv = enabled), exportCsv = enabled)
+    }
+
+    fun exportCsvToUri(uri: Uri): Boolean {
+        val ok = storage.writeCsvToUri(uri, _state.value)
+        if (ok) {
+            commit(_state.value.copy(lastCsvExportMillis = System.currentTimeMillis()))
+        }
+        return ok
+    }
+
+    fun prepareCsvFileForShare(): File? {
+        val file = storage.writeAutoCsv(_state.value)
+        if (file != null) {
+            commit(_state.value.copy(lastCsvExportMillis = System.currentTimeMillis()))
+        }
+        return file
     }
 
     fun setReminderTime(hour: Int, minute: Int) {
@@ -228,7 +299,10 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTheme() {
-        val current = _state.value
-        commit(current.copy(darkTheme = !current.darkTheme))
+        commit(_state.value.copy(darkTheme = !_state.value.darkTheme))
+    }
+
+    fun resetProgress() {
+        commit(HunterEngine.defaultState().copy(darkTheme = _state.value.darkTheme))
     }
 }

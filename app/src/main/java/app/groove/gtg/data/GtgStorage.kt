@@ -1,6 +1,8 @@
 package app.groove.gtg.data
 
 import android.content.Context
+import android.net.Uri
+import app.groove.gtg.model.BodyProfile
 import app.groove.gtg.model.DailyQuestEntry
 import app.groove.gtg.model.DailySessionLog
 import app.groove.gtg.model.Exercise
@@ -8,10 +10,12 @@ import app.groove.gtg.model.ExerciseCategory
 import app.groove.gtg.model.ExerciseUnit
 import app.groove.gtg.model.HunterEngine
 import app.groove.gtg.model.HunterState
+import app.groove.gtg.model.ProgressionSpeed
 import app.groove.gtg.model.SessionFeeling
 import app.groove.gtg.model.TargetRecord
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 object HunterJsonCodec {
 
@@ -22,6 +26,17 @@ object HunterJsonCodec {
         root.put("reminderMinute", state.reminderMinute)
         root.put("remindersEnabled", state.remindersEnabled)
         root.put("darkTheme", state.darkTheme)
+        root.put("progressionSpeed", state.progressionSpeed.name)
+        root.put("autoSaveCsv", state.autoSaveCsv)
+        root.put("lastCsvExportMillis", state.lastCsvExportMillis ?: JSONObject.NULL)
+
+        root.put(
+            "bodyProfile",
+            JSONObject()
+                .put("weightKg", state.bodyProfile.weightKg.toDouble())
+                .put("heightCm", state.bodyProfile.heightCm.toDouble())
+                .put("visualBuildOffset", state.bodyProfile.visualBuildOffset)
+        )
 
         val exArr = JSONArray()
         state.exercises.forEach { ex ->
@@ -85,6 +100,15 @@ object HunterJsonCodec {
     fun decode(raw: String): HunterState? {
         return runCatching {
             val root = JSONObject(raw)
+            val bodyObj = root.optJSONObject("bodyProfile")
+            val bodyProfile = if (bodyObj != null) {
+                BodyProfile(
+                    weightKg = bodyObj.optDouble("weightKg", 70.0).toFloat().coerceIn(30f, 200f),
+                    heightCm = bodyObj.optDouble("heightCm", 173.0).toFloat().coerceIn(120f, 230f),
+                    visualBuildOffset = bodyObj.optInt("visualBuildOffset", 0).coerceIn(-3, 5)
+                )
+            } else BodyProfile()
+
             val exArr = root.optJSONArray("exercises") ?: JSONArray()
             val exercises = buildList {
                 for (i in 0 until exArr.length()) {
@@ -169,6 +193,10 @@ object HunterJsonCodec {
                 }
             }
 
+            val lastExport = if (root.has("lastCsvExportMillis") && !root.isNull("lastCsvExportMillis")) {
+                root.optLong("lastCsvExportMillis").takeIf { it > 0L }
+            } else null
+
             HunterState(
                 exercises = exercises.ifEmpty { HunterEngine.defaultExercises() },
                 questEntries = entries,
@@ -177,13 +205,19 @@ object HunterJsonCodec {
                 reminderHour = root.optInt("reminderHour", 15).coerceIn(0, 23),
                 reminderMinute = root.optInt("reminderMinute", 0).coerceIn(0, 59),
                 remindersEnabled = root.optBoolean("remindersEnabled", true),
-                darkTheme = root.optBoolean("darkTheme", true)
+                darkTheme = root.optBoolean("darkTheme", true),
+                bodyProfile = bodyProfile,
+                progressionSpeed = runCatching {
+                    ProgressionSpeed.valueOf(root.optString("progressionSpeed", ProgressionSpeed.BALANCED.name))
+                }.getOrDefault(ProgressionSpeed.BALANCED),
+                autoSaveCsv = root.optBoolean("autoSaveCsv", true),
+                lastCsvExportMillis = lastExport
             )
         }.getOrNull()
     }
 }
 
-class GtgStorage(context: Context) {
+class GtgStorage(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): HunterState {
@@ -197,6 +231,27 @@ class GtgStorage(context: Context) {
 
     fun save(state: HunterState) {
         prefs.edit().putString(KEY_STATE_V2, HunterJsonCodec.encode(state)).apply()
+    }
+
+    fun autoCsvFile(): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        return File(dir, "groove_daily_logs.csv")
+    }
+
+    fun writeAutoCsv(state: HunterState): File? {
+        return runCatching {
+            val file = autoCsvFile()
+            file.writeText(HunterEngine.generateCsv(state))
+            file
+        }.getOrNull()
+    }
+
+    fun writeCsvToUri(uri: Uri, state: HunterState): Boolean {
+        return runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(HunterEngine.generateCsv(state).toByteArray(Charsets.UTF_8))
+            } != null
+        }.getOrDefault(false)
     }
 
     companion object {
