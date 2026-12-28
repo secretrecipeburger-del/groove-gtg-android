@@ -2,87 +2,107 @@ package app.groove.gtg.model
 
 import java.util.UUID
 
-enum class Freshness(val label: String, val hint: String) {
-    SNAPPY("Snappy", "Crisp, fast, plenty in reserve"),
-    SOLID("Solid", "Good form, stayed sub-max"),
-    GRINDY("Grindy", "Slowed down — rest longer or drop 1 rep")
+enum class ExerciseUnit(val label: String, val shortLabel: String) {
+    REPS("Reps", "reps"),
+    SECONDS("Timer (sec)", "sec")
 }
 
-object ExerciseEmojis {
-    val curated = listOf(
-        "💪", "🧗", "🤸", "🏋️", "🦵", "🔥", "⚡", "🎯",
-        "🦾", "🧘", "🏃", "🪑", "🧱", "🫀", "🛡️", "🌟"
-    )
+enum class ExerciseCategory(val label: String, val hunterStat: String) {
+    PUSH("Push", "STR"),
+    PULL("Pull", "BACK"),
+    LEGS("Legs", "AGI"),
+    CORE("Core", "VIT")
 }
 
-data class RetestRecord(
+enum class SessionFeeling(val label: String, val subtitle: String) {
+    EASY("Easy", "Bump tomorrow's count up gently"),
+    PERFECT("Perfect", "Steady daily micro-progression"),
+    HARD("Hard", "Auto-ease tomorrow to recover")
+}
+
+data class TargetRecord(
     val epochDay: Long,
-    val maxReps: Int
+    val targetValue: Int
 )
 
 data class Exercise(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val emoji: String = "💪",
-    val maxReps: Int,
-    val goalMaxReps: Int? = null,
-    val workingPercent: Int = 50,
-    val restMinutes: Int = 30,
-    val dailyTargetSets: Int = 6,
-    val createdEpochDay: Long,
-    val lastRetestEpochDay: Long,
-    val retestHistory: List<RetestRecord> = listOf(RetestRecord(lastRetestEpochDay, maxReps))
+    val iconKey: String = "custom",
+    val category: ExerciseCategory = ExerciseCategory.PUSH,
+    val unit: ExerciseUnit = ExerciseUnit.REPS,
+    val dailyTarget: Int,
+    val startingTarget: Int = dailyTarget,
+    val goalTarget: Int? = null,
+    val perfectStreak: Int = 0,
+    val lastDelta: Int = 0,
+    val targetHistory: List<TargetRecord> = emptyList()
 )
 
-data class SetEntry(
-    val id: String = UUID.randomUUID().toString(),
-    val exerciseId: String,
-    val reps: Int,
-    val freshness: Freshness,
-    val timestampMillis: Long,
-    val epochDay: Long
-)
-
-data class DayVolume(
+data class DailyQuestEntry(
     val epochDay: Long,
-    val label: String,
-    val totalReps: Int,
-    val totalSets: Int
+    val exerciseId: String,
+    val completedValue: Int,
+    val targetAtTime: Int,
+    val isDone: Boolean,
+    val timestampMillis: Long
+)
+
+data class DailySessionLog(
+    val epochDay: Long,
+    val completedCount: Int,
+    val totalCount: Int,
+    val clearedAll: Boolean,
+    val feeling: SessionFeeling? = null,
+    val adjustmentSummary: String? = null,
+    val xpEarned: Int = 0
+)
+
+data class HunterRankInfo(
+    val rankLabel: String,
+    val title: String,
+    val level: Int,
+    val xpInLevel: Int,
+    val xpPerLevel: Int,
+    val progress: Float
+)
+
+data class AdjustmentResult(
+    val exerciseId: String,
+    val name: String,
+    val unit: ExerciseUnit,
+    val oldTarget: Int,
+    val newTarget: Int,
+    val delta: Int
+)
+
+data class ProjectionPoint(
+    val dayOffset: Int,
+    val value: Float,
+    val isForecast: Boolean
 )
 
 data class HeatmapDay(
     val epochDay: Long,
-    val setsCount: Int,
-    val repsCount: Int,
-    val intensityLevel: Int // 0 = rest, 1 = light, 2 = solid, 3 = target met
+    val completedCount: Int,
+    val totalCount: Int,
+    val intensityLevel: Int // 0 = missed, 1 = partial, 2 = strong, 3 = quest cleared
 )
 
-data class ProjectionPoint(
-    val dayOffset: Int, // negative or 0 for past/now, positive for future forecast
-    val reps: Float,
-    val isForecast: Boolean
+data class CategoryStat(
+    val category: ExerciseCategory,
+    val progressPercent: Int,
+    val exerciseCount: Int,
+    val completedToday: Int
 )
 
-data class WeeklyComparison(
-    val thisWeekReps: Int,
-    val lastWeekReps: Int,
-    val thisWeekSets: Int,
-    val activeDaysThisWeek: Int,
-    val freshnessPercent: Int
-)
-
-data class MilestoneBadge(
-    val id: String,
-    val emoji: String,
-    val title: String,
-    val subtitle: String,
-    val unlocked: Boolean,
-    val progress: Float // 0f..1f
-)
-
-data class GtgData(
+data class HunterState(
     val exercises: List<Exercise>,
-    val logs: List<SetEntry>,
-    val selectedExerciseId: String?,
-    val remindersEnabled: Boolean = true
+    val questEntries: List<DailyQuestEntry>,
+    val dailySessions: List<DailySessionLog>,
+    val totalXp: Int = 0,
+    val reminderHour: Int = 15,
+    val reminderMinute: Int = 0,
+    val remindersEnabled: Boolean = true,
+    val darkTheme: Boolean = true
 )

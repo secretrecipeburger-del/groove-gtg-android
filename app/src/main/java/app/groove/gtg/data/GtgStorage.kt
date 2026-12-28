@@ -1,197 +1,206 @@
 package app.groove.gtg.data
 
 import android.content.Context
+import app.groove.gtg.model.DailyQuestEntry
+import app.groove.gtg.model.DailySessionLog
 import app.groove.gtg.model.Exercise
-import app.groove.gtg.model.Freshness
-import app.groove.gtg.model.GtgData
-import app.groove.gtg.model.RetestRecord
-import app.groove.gtg.model.SetEntry
+import app.groove.gtg.model.ExerciseCategory
+import app.groove.gtg.model.ExerciseUnit
+import app.groove.gtg.model.HunterEngine
+import app.groove.gtg.model.HunterState
+import app.groove.gtg.model.SessionFeeling
+import app.groove.gtg.model.TargetRecord
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.LocalDate
 
-object GtgJsonCodec {
+object HunterJsonCodec {
 
-    fun encode(data: GtgData): String {
+    fun encode(state: HunterState): String {
         val root = JSONObject()
-        root.put("selectedExerciseId", data.selectedExerciseId ?: JSONObject.NULL)
-        root.put("remindersEnabled", data.remindersEnabled)
+        root.put("totalXp", state.totalXp)
+        root.put("reminderHour", state.reminderHour)
+        root.put("reminderMinute", state.reminderMinute)
+        root.put("remindersEnabled", state.remindersEnabled)
+        root.put("darkTheme", state.darkTheme)
 
-        val exercisesArray = JSONArray()
-        data.exercises.forEach { ex ->
+        val exArr = JSONArray()
+        state.exercises.forEach { ex ->
             val obj = JSONObject()
-            obj.put("id", ex.id)
-            obj.put("name", ex.name)
-            obj.put("emoji", ex.emoji)
-            obj.put("maxReps", ex.maxReps)
-            obj.put("goalMaxReps", ex.goalMaxReps ?: JSONObject.NULL)
-            obj.put("workingPercent", ex.workingPercent)
-            obj.put("restMinutes", ex.restMinutes)
-            obj.put("dailyTargetSets", ex.dailyTargetSets)
-            obj.put("createdEpochDay", ex.createdEpochDay)
-            obj.put("lastRetestEpochDay", ex.lastRetestEpochDay)
+                .put("id", ex.id)
+                .put("name", ex.name)
+                .put("iconKey", ex.iconKey)
+                .put("category", ex.category.name)
+                .put("unit", ex.unit.name)
+                .put("dailyTarget", ex.dailyTarget)
+                .put("startingTarget", ex.startingTarget)
+                .put("goalTarget", ex.goalTarget ?: JSONObject.NULL)
+                .put("perfectStreak", ex.perfectStreak)
+                .put("lastDelta", ex.lastDelta)
 
-            val historyArray = JSONArray()
-            ex.retestHistory.forEach { record ->
-                historyArray.put(
+            val histArr = JSONArray()
+            ex.targetHistory.forEach { rec ->
+                histArr.put(
                     JSONObject()
-                        .put("epochDay", record.epochDay)
-                        .put("maxReps", record.maxReps)
+                        .put("epochDay", rec.epochDay)
+                        .put("targetValue", rec.targetValue)
                 )
             }
-            obj.put("retestHistory", historyArray)
-            exercisesArray.put(obj)
+            obj.put("targetHistory", histArr)
+            exArr.put(obj)
         }
-        root.put("exercises", exercisesArray)
+        root.put("exercises", exArr)
 
-        val logsArray = JSONArray()
-        data.logs.forEach { entry ->
-            val obj = JSONObject()
-            obj.put("id", entry.id)
-            obj.put("exerciseId", entry.exerciseId)
-            obj.put("reps", entry.reps)
-            obj.put("freshness", entry.freshness.name)
-            obj.put("timestampMillis", entry.timestampMillis)
-            obj.put("epochDay", entry.epochDay)
-            logsArray.put(obj)
+        val entryArr = JSONArray()
+        state.questEntries.forEach { e ->
+            entryArr.put(
+                JSONObject()
+                    .put("epochDay", e.epochDay)
+                    .put("exerciseId", e.exerciseId)
+                    .put("completedValue", e.completedValue)
+                    .put("targetAtTime", e.targetAtTime)
+                    .put("isDone", e.isDone)
+                    .put("timestampMillis", e.timestampMillis)
+            )
         }
-        root.put("logs", logsArray)
+        root.put("questEntries", entryArr)
+
+        val sessArr = JSONArray()
+        state.dailySessions.forEach { s ->
+            sessArr.put(
+                JSONObject()
+                    .put("epochDay", s.epochDay)
+                    .put("completedCount", s.completedCount)
+                    .put("totalCount", s.totalCount)
+                    .put("clearedAll", s.clearedAll)
+                    .put("feeling", s.feeling?.name ?: JSONObject.NULL)
+                    .put("adjustmentSummary", s.adjustmentSummary ?: JSONObject.NULL)
+                    .put("xpEarned", s.xpEarned)
+            )
+        }
+        root.put("dailySessions", sessArr)
 
         return root.toString()
     }
 
-    fun decode(raw: String): GtgData? {
+    fun decode(raw: String): HunterState? {
         return runCatching {
             val root = JSONObject(raw)
-            val exercisesArray = root.optJSONArray("exercises") ?: JSONArray()
+            val exArr = root.optJSONArray("exercises") ?: JSONArray()
             val exercises = buildList {
-                for (i in 0 until exercisesArray.length()) {
-                    val obj = exercisesArray.getJSONObject(i)
-                    val historyArray = obj.optJSONArray("retestHistory") ?: JSONArray()
-                    val lastRetest = obj.optLong("lastRetestEpochDay")
-                    val maxReps = obj.optInt("maxReps", 10).coerceAtLeast(1)
-                    val goalMax = if (obj.has("goalMaxReps") && !obj.isNull("goalMaxReps")) {
-                        obj.optInt("goalMaxReps").takeIf { it > 0 }
-                    } else {
-                        null
-                    }
+                for (i in 0 until exArr.length()) {
+                    val obj = exArr.getJSONObject(i)
+                    val target = obj.optInt("dailyTarget", 10).coerceAtLeast(1)
+                    val histArr = obj.optJSONArray("targetHistory") ?: JSONArray()
                     val history = buildList {
-                        for (j in 0 until historyArray.length()) {
-                            val h = historyArray.getJSONObject(j)
+                        for (j in 0 until histArr.length()) {
+                            val h = histArr.getJSONObject(j)
                             add(
-                                RetestRecord(
-                                    epochDay = h.optLong("epochDay", lastRetest),
-                                    maxReps = h.optInt("maxReps", maxReps)
+                                TargetRecord(
+                                    epochDay = h.optLong("epochDay"),
+                                    targetValue = h.optInt("targetValue", target)
                                 )
                             )
                         }
-                    }.ifEmpty { listOf(RetestRecord(lastRetest, maxReps)) }
+                    }
+                    val goal = if (obj.has("goalTarget") && !obj.isNull("goalTarget")) {
+                        obj.optInt("goalTarget").takeIf { it > 0 }
+                    } else null
 
                     add(
                         Exercise(
                             id = obj.getString("id"),
                             name = obj.getString("name"),
-                            emoji = obj.optString("emoji", "💪").ifBlank { "💪" },
-                            maxReps = maxReps,
-                            goalMaxReps = goalMax,
-                            workingPercent = obj.optInt("workingPercent", 50),
-                            restMinutes = obj.optInt("restMinutes", 30),
-                            dailyTargetSets = obj.optInt("dailyTargetSets", 6),
-                            createdEpochDay = obj.optLong("createdEpochDay", lastRetest),
-                            lastRetestEpochDay = lastRetest,
-                            retestHistory = history
+                            iconKey = obj.optString("iconKey", "custom"),
+                            category = runCatching {
+                                ExerciseCategory.valueOf(obj.optString("category", "PUSH"))
+                            }.getOrDefault(ExerciseCategory.PUSH),
+                            unit = runCatching {
+                                ExerciseUnit.valueOf(obj.optString("unit", "REPS"))
+                            }.getOrDefault(ExerciseUnit.REPS),
+                            dailyTarget = target,
+                            startingTarget = obj.optInt("startingTarget", target).coerceAtLeast(1),
+                            goalTarget = goal,
+                            perfectStreak = obj.optInt("perfectStreak", 0),
+                            lastDelta = obj.optInt("lastDelta", 0),
+                            targetHistory = history
                         )
                     )
                 }
             }
 
-            val logsArray = root.optJSONArray("logs") ?: JSONArray()
-            val logs = buildList {
-                for (i in 0 until logsArray.length()) {
-                    val obj = logsArray.getJSONObject(i)
-                    val freshnessName = obj.optString("freshness", Freshness.SOLID.name)
-                    val freshness = runCatching { Freshness.valueOf(freshnessName) }
-                        .getOrDefault(Freshness.SOLID)
+            val entryArr = root.optJSONArray("questEntries") ?: JSONArray()
+            val entries = buildList {
+                for (i in 0 until entryArr.length()) {
+                    val e = entryArr.getJSONObject(i)
                     add(
-                        SetEntry(
-                            id = obj.getString("id"),
-                            exerciseId = obj.getString("exerciseId"),
-                            reps = obj.optInt("reps", 1).coerceAtLeast(1),
-                            freshness = freshness,
-                            timestampMillis = obj.optLong("timestampMillis"),
-                            epochDay = obj.optLong("epochDay")
+                        DailyQuestEntry(
+                            epochDay = e.optLong("epochDay"),
+                            exerciseId = e.getString("exerciseId"),
+                            completedValue = e.optInt("completedValue", 0),
+                            targetAtTime = e.optInt("targetAtTime", 1),
+                            isDone = e.optBoolean("isDone", false),
+                            timestampMillis = e.optLong("timestampMillis", 0L)
                         )
                     )
                 }
             }
 
-            val selectedId = if (root.isNull("selectedExerciseId")) {
-                null
-            } else {
-                root.optString("selectedExerciseId").takeIf { it.isNotBlank() }
+            val sessArr = root.optJSONArray("dailySessions") ?: JSONArray()
+            val sessions = buildList {
+                for (i in 0 until sessArr.length()) {
+                    val s = sessArr.getJSONObject(i)
+                    val feeling = if (s.has("feeling") && !s.isNull("feeling")) {
+                        runCatching { SessionFeeling.valueOf(s.getString("feeling")) }.getOrNull()
+                    } else null
+                    val summary = if (s.has("adjustmentSummary") && !s.isNull("adjustmentSummary")) {
+                        s.optString("adjustmentSummary").takeIf { it.isNotBlank() }
+                    } else null
+                    add(
+                        DailySessionLog(
+                            epochDay = s.optLong("epochDay"),
+                            completedCount = s.optInt("completedCount", 0),
+                            totalCount = s.optInt("totalCount", 0),
+                            clearedAll = s.optBoolean("clearedAll", false),
+                            feeling = feeling,
+                            adjustmentSummary = summary,
+                            xpEarned = s.optInt("xpEarned", 0)
+                        )
+                    )
+                }
             }
 
-            GtgData(
-                exercises = exercises,
-                logs = logs,
-                selectedExerciseId = selectedId ?: exercises.firstOrNull()?.id,
-                remindersEnabled = root.optBoolean("remindersEnabled", true)
+            HunterState(
+                exercises = exercises.ifEmpty { HunterEngine.defaultExercises() },
+                questEntries = entries,
+                dailySessions = sessions,
+                totalXp = root.optInt("totalXp", 0),
+                reminderHour = root.optInt("reminderHour", 15).coerceIn(0, 23),
+                reminderMinute = root.optInt("reminderMinute", 0).coerceIn(0, 59),
+                remindersEnabled = root.optBoolean("remindersEnabled", true),
+                darkTheme = root.optBoolean("darkTheme", true)
             )
         }.getOrNull()
-    }
-
-    fun defaultData(todayEpochDay: Long = LocalDate.now().toEpochDay()): GtgData {
-        val pullUps = Exercise(
-            id = "ex_pullups",
-            name = "Pull-ups",
-            emoji = "🧗",
-            maxReps = 8,
-            goalMaxReps = 15,
-            workingPercent = 50,
-            restMinutes = 45,
-            dailyTargetSets = 6,
-            createdEpochDay = todayEpochDay,
-            lastRetestEpochDay = todayEpochDay
-        )
-        val pushUps = Exercise(
-            id = "ex_pushups",
-            name = "Push-ups",
-            emoji = "💪",
-            maxReps = 24,
-            goalMaxReps = 40,
-            workingPercent = 50,
-            restMinutes = 30,
-            dailyTargetSets = 8,
-            createdEpochDay = todayEpochDay,
-            lastRetestEpochDay = todayEpochDay
-        )
-        return GtgData(
-            exercises = listOf(pullUps, pushUps),
-            logs = emptyList(),
-            selectedExerciseId = pullUps.id,
-            remindersEnabled = true
-        )
     }
 }
 
 class GtgStorage(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): GtgData {
-        val raw = prefs.getString(KEY_STATE, null)
+    fun load(): HunterState {
+        val raw = prefs.getString(KEY_STATE_V2, null)
         return if (raw != null) {
-            GtgJsonCodec.decode(raw) ?: GtgJsonCodec.defaultData()
+            HunterJsonCodec.decode(raw) ?: HunterEngine.defaultState()
         } else {
-            GtgJsonCodec.defaultData()
+            HunterEngine.defaultState()
         }
     }
 
-    fun save(data: GtgData) {
-        prefs.edit().putString(KEY_STATE, GtgJsonCodec.encode(data)).apply()
+    fun save(state: HunterState) {
+        prefs.edit().putString(KEY_STATE_V2, HunterJsonCodec.encode(state)).apply()
     }
 
     companion object {
         private const val PREFS_NAME = "groove_gtg_prefs"
-        private const val KEY_STATE = "gtg_state_v1"
+        private const val KEY_STATE_V2 = "hunter_state_v2"
     }
 }

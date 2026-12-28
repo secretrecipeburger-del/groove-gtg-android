@@ -14,12 +14,15 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.groove.gtg.MainActivity
 import app.groove.gtg.R
+import java.util.Calendar
 
 class CooldownReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val exerciseName = intent.getStringExtra(EXTRA_EXERCISE_NAME) ?: "your next set"
-        val targetReps = intent.getIntExtra(EXTRA_TARGET_REPS, 0)
-        val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 1001)
+        val hour = intent.getIntExtra(EXTRA_HOUR, 15)
+        val minute = intent.getIntExtra(EXTRA_MINUTE, 0)
+
+        // Immediately schedule tomorrow's daily workout reminder
+        ReminderScheduler.scheduleDailyReminder(context, hour, minute)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -36,40 +39,35 @@ class CooldownReminderReceiver : BroadcastReceiver() {
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
-            notificationId,
+            NOTIFICATION_ID,
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val bodyText = if (targetReps > 0) {
-            "Ready for $targetReps fresh reps of $exerciseName. Keep it crisp!"
-        } else {
-            "You're rested for $exerciseName. Keep it sub-maximal and crisp!"
-        }
-
         val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_groove)
-            .setContentTitle("Groove: Rest Complete")
-            .setContentText(bodyText)
+            .setContentTitle("SYSTEM: Daily Quest Ready")
+            .setContentText("It's workout time! Complete your daily bodyweight quest to earn XP.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .build()
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
         }
     }
 
     companion object {
-        const val EXTRA_EXERCISE_NAME = "extra_exercise_name"
-        const val EXTRA_TARGET_REPS = "extra_target_reps"
-        const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+        const val EXTRA_HOUR = "extra_hour"
+        const val EXTRA_MINUTE = "extra_minute"
+        private const val NOTIFICATION_ID = 3000
     }
 }
 
 object ReminderScheduler {
-    const val CHANNEL_ID = "gtg_set_reminders"
+    const val CHANNEL_ID = "daily_quest_reminders"
+    private const val REQUEST_CODE = 3001
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -77,49 +75,50 @@ object ReminderScheduler {
         if (existing == null) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                context.getString(R.string.reminder_channel_name),
+                "Daily Quest Reminder",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = context.getString(R.string.reminder_channel_description)
+                description = "Reminds you once daily at your workout time (default 3:00 PM)."
             }
             manager.createNotificationChannel(channel)
         }
     }
 
-    fun scheduleReminder(
-        context: Context,
-        exerciseId: String,
-        exerciseName: String,
-        targetReps: Int,
-        triggerAtMillis: Long
-    ) {
+    fun scheduleDailyReminder(context: Context, hour: Int, minute: Int) {
         ensureChannel(context)
-        val requestCode = exerciseId.hashCode()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis() + 30_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+
         val intent = Intent(context, CooldownReminderReceiver::class.java).apply {
-            putExtra(CooldownReminderReceiver.EXTRA_EXERCISE_NAME, exerciseName)
-            putExtra(CooldownReminderReceiver.EXTRA_TARGET_REPS, targetReps)
-            putExtra(CooldownReminderReceiver.EXTRA_NOTIFICATION_ID, requestCode)
+            putExtra(CooldownReminderReceiver.EXTRA_HOUR, hour)
+            putExtra(CooldownReminderReceiver.EXTRA_MINUTE, minute)
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            requestCode,
+            REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         alarmManager.setAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,
-            triggerAtMillis,
+            cal.timeInMillis,
             pendingIntent
         )
     }
 
-    fun cancelReminder(context: Context, exerciseId: String) {
-        val requestCode = exerciseId.hashCode()
+    fun cancelDailyReminder(context: Context) {
         val intent = Intent(context, CooldownReminderReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            requestCode,
+            REQUEST_CODE,
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return

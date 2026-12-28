@@ -12,8 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.FitnessCenter
-import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -21,7 +21,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,7 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.groove.gtg.model.GtgCalculator
+import app.groove.gtg.model.HunterEngine
 import app.groove.gtg.notifications.ReminderScheduler
 import app.groove.gtg.ui.GtgViewModel
 import app.groove.gtg.ui.screens.ExercisesScreen
@@ -45,9 +44,9 @@ import app.groove.gtg.ui.theme.GrooveTheme
 import kotlinx.coroutines.launch
 
 private enum class GrooveTab(val label: String, val icon: ImageVector) {
-    TODAY("Today", Icons.Outlined.Timer),
-    EXERCISES("Exercises", Icons.Outlined.FitnessCenter),
-    HISTORY("Analytics", Icons.Outlined.BarChart)
+    QUEST("Quest", Icons.Outlined.CheckBox),
+    WORKOUT("Workout", Icons.Outlined.Tune),
+    STATS("Stats", Icons.Outlined.BarChart)
 }
 
 class MainActivity : ComponentActivity() {
@@ -57,9 +56,7 @@ class MainActivity : ComponentActivity() {
         ReminderScheduler.ensureChannel(this)
 
         setContent {
-            GrooveTheme {
-                GrooveApp()
-            }
+            GrooveApp()
         }
     }
 }
@@ -67,11 +64,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
-    val nowMillis by viewModel.nowMillis.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var currentTab by remember { mutableStateOf(GrooveTab.TODAY) }
+    var currentTab by remember { mutableStateOf(GrooveTab.QUEST) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -79,15 +75,19 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
         viewModel.setRemindersEnabled(granted)
         scope.launch {
             snackbarHostState.showSnackbar(
-                if (granted) "Rest reminders enabled" else "Notification permission denied"
+                if (granted) {
+                    "Daily alarm set for ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}"
+                } else {
+                    "Notification permission denied"
+                }
             )
         }
     }
 
-    fun requestOrToggleReminders(enable: Boolean) {
+    fun toggleReminders(enable: Boolean) {
         if (!enable) {
             viewModel.setRemindersEnabled(false)
-            scope.launch { snackbarHostState.showSnackbar("Rest reminders paused") }
+            scope.launch { snackbarHostState.showSnackbar("Daily alarm paused") }
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -101,70 +101,92 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
             }
         }
         viewModel.setRemindersEnabled(true)
-        scope.launch { snackbarHostState.showSnackbar("Rest reminders enabled") }
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                "Daily alarm enabled for ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}"
+            )
+        }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar {
-                GrooveTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentTab == tab,
-                        onClick = { currentTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
-                    )
+    GrooveTheme(darkTheme = state.darkTheme) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                NavigationBar {
+                    GrooveTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) }
+                        )
+                    }
                 }
             }
-        }
-    ) { innerPadding ->
-        val contentModifier = Modifier.padding(innerPadding)
-        when (currentTab) {
-            GrooveTab.TODAY -> TodayScreen(
-                data = state,
-                nowMillis = nowMillis,
-                onSelectExercise = viewModel::selectExercise,
-                onLogSet = { exercise, reps, freshness ->
-                    val entry = viewModel.logSet(exercise.id, reps, freshness)
-                    if (entry != null) {
-                        val rest = GtgCalculator.effectiveRestMinutes(exercise, entry)
-                        scope.launch {
-                            val result = snackbarHostState.showSnackbar(
-                                message = "Logged $reps ${exercise.name.lowercase()} · rest ${rest}m",
-                                actionLabel = "Undo",
-                                duration = SnackbarDuration.Short
-                            )
-                            if (result == SnackbarResult.ActionPerformed) {
-                                viewModel.deleteSet(entry.id)
+        ) { innerPadding ->
+            val contentModifier = Modifier.padding(innerPadding)
+            when (currentTab) {
+                GrooveTab.QUEST -> TodayScreen(
+                    state = state,
+                    onToggleExercise = { ex ->
+                        val clearedNow = viewModel.toggleQuestItem(ex)
+                        if (clearedNow) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP · Rate today below",
+                                    duration = SnackbarDuration.Short
+                                )
                             }
                         }
-                    }
-                },
-                onDeleteSet = viewModel::deleteSet,
-                onToggleReminders = ::requestOrToggleReminders,
-                onGoToExercises = { currentTab = GrooveTab.EXERCISES },
-                modifier = contentModifier
-            )
+                    },
+                    onUpdateProgress = { ex, value, isDone ->
+                        val clearedNow = viewModel.updateQuestProgress(ex, value, isDone)
+                        if (clearedNow) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP · Rate today below",
+                                    duration = SnackbarDuration.Short
+                                )
+                            }
+                        }
+                    },
+                    onSubmitFeeling = { feeling ->
+                        val (_, bonusXp) = viewModel.submitDailyFeedback(feeling)
+                        if (bonusXp > 0) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "Tomorrow calibrated (${feeling.label}) · +$bonusXp XP"
+                                )
+                            }
+                        }
+                    },
+                    onToggleTheme = viewModel::toggleTheme,
+                    onOpenReminderSettings = { currentTab = GrooveTab.WORKOUT },
+                    modifier = contentModifier
+                )
 
-            GrooveTab.EXERCISES -> ExercisesScreen(
-                data = state,
-                onAddExercise = viewModel::addExercise,
-                onUpdateExercise = viewModel::updateExercise,
-                onLogRetest = { id, newMax ->
-                    viewModel.logRetest(id, newMax)
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Max updated to $newMax reps!")
-                    }
-                },
-                onDeleteExercise = viewModel::deleteExercise,
-                modifier = contentModifier
-            )
+                GrooveTab.WORKOUT -> ExercisesScreen(
+                    state = state,
+                    onAddExercise = viewModel::addExercise,
+                    onUpdateExercise = viewModel::updateExercise,
+                    onDeleteExercise = viewModel::deleteExercise,
+                    onSetReminderTime = { h, m ->
+                        viewModel.setReminderTime(h, m)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Daily alarm updated to ${HunterEngine.formatReminderTime(h, m)}"
+                            )
+                        }
+                    },
+                    onToggleReminders = ::toggleReminders,
+                    modifier = contentModifier
+                )
 
-            GrooveTab.HISTORY -> HistoryScreen(
-                data = state,
-                modifier = contentModifier
-            )
+                GrooveTab.STATS -> HistoryScreen(
+                    state = state,
+                    modifier = contentModifier
+                )
+            }
         }
     }
 }

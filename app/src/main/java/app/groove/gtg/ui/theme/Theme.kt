@@ -1,6 +1,5 @@
 package app.groove.gtg.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -11,101 +10,114 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val ForestGreen = Color(0xFF1B6B4A)
-val MintGlow = Color(0xFF6BD4A2)
-val SoftSage = Color(0xFFE3F2EA)
-val DeepPine = Color(0xFF0E3E2A)
-val WarmAmber = Color(0xFFC87A19)
-val SoftAmber = Color(0xFFFCF0DC)
-val WarmCanvas = Color(0xFFF7F7F5)
-val SurfaceWhite = Color(0xFFFFFFFF)
-val SlateInk = Color(0xFF191D1A)
-val MutedSlate = Color(0xFF5D6660)
-val HairlineLight = Color(0xFFE3E6E2)
+// Solo Leveling inspired crisp Hunter System palette
+val SystemAzure = Color(0xFF38BDF8)
+val SystemAzureDeep = Color(0xFF0284C7)
+val SystemAzureBg = Color(0xFF0F2940)
+val QuestEmerald = Color(0xFF22C55E)
+val QuestEmeraldDeep = Color(0xFF16A34A)
+val QuestEmeraldBg = Color(0xFF103121)
+val RecoveryAmber = Color(0xFFF59E0B)
+val RecoveryAmberBg = Color(0xFF36250B)
+val RankViolet = Color(0xFFA78BFA)
 
-val DarkCanvas = Color(0xFF101412)
-val DarkSurface = Color(0xFF181E1B)
-val DarkSurfaceElevated = Color(0xFF212925)
-val DarkInk = Color(0xFFECF1ED)
-val DarkMuted = Color(0xFF9EA9A2)
-val DarkHairline = Color(0xFF2C3630)
+val ObsidianCanvas = Color(0xFF0B0F17)
+val PanelDark = Color(0xFF121926)
+val PanelDarkElevated = Color(0xFF1A2436)
+val InkLight = Color(0xFFF1F5F9)
+val MutedSteel = Color(0xFF8FA1B8)
+val BorderDark = Color(0xFF22314A)
 
-private val LightColorScheme = lightColorScheme(
-    primary = ForestGreen,
-    onPrimary = Color.White,
-    primaryContainer = SoftSage,
-    onPrimaryContainer = DeepPine,
-    secondary = WarmAmber,
-    onSecondary = Color.White,
-    secondaryContainer = SoftAmber,
-    onSecondaryContainer = Color(0xFF5E3700),
-    background = WarmCanvas,
-    onBackground = SlateInk,
-    surface = SurfaceWhite,
-    onSurface = SlateInk,
-    surfaceVariant = Color(0xFFECEFE9),
-    onSurfaceVariant = MutedSlate,
-    outlineVariant = HairlineLight
+val CrispLightCanvas = Color(0xFFF4F7FB)
+val PanelLight = Color(0xFFFFFFFF)
+val PanelLightSubtle = Color(0xFFE9EFF6)
+val InkDark = Color(0xFF0F172A)
+val MutedLight = Color(0xFF64748B)
+val BorderLight = Color(0xFFDCE4EE)
+
+private val HunterDarkColorScheme = darkColorScheme(
+    primary = SystemAzure,
+    onPrimary = Color(0xFF041D2E),
+    primaryContainer = SystemAzureBg,
+    onPrimaryContainer = Color(0xFFBAE6FD),
+    secondary = QuestEmerald,
+    onSecondary = Color(0xFF052412),
+    secondaryContainer = QuestEmeraldBg,
+    onSecondaryContainer = Color(0xFFBBF7D0),
+    tertiary = RecoveryAmber,
+    onTertiary = Color(0xFF2B1800),
+    tertiaryContainer = RecoveryAmberBg,
+    onTertiaryContainer = Color(0xFFFDE68A),
+    background = ObsidianCanvas,
+    onBackground = InkLight,
+    surface = PanelDark,
+    onSurface = InkLight,
+    surfaceVariant = PanelDarkElevated,
+    onSurfaceVariant = MutedSteel,
+    outlineVariant = BorderDark
 )
 
-private val DarkColorScheme = darkColorScheme(
-    primary = MintGlow,
-    onPrimary = Color(0xFF072B1C),
-    primaryContainer = Color(0xFF174934),
-    onPrimaryContainer = Color(0xFFBFF0D7),
-    secondary = Color(0xFFF0B35B),
-    onSecondary = Color(0xFF3E2400),
-    secondaryContainer = Color(0xFF4A3110),
-    onSecondaryContainer = Color(0xFFFFDDA9),
-    background = DarkCanvas,
-    onBackground = DarkInk,
-    surface = DarkSurface,
-    onSurface = DarkInk,
-    surfaceVariant = DarkSurfaceElevated,
-    onSurfaceVariant = DarkMuted,
-    outlineVariant = DarkHairline
+private val HunterLightColorScheme = lightColorScheme(
+    primary = SystemAzureDeep,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = QuestEmeraldDeep,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCFCE7),
+    onSecondaryContainer = Color(0xFF14532D),
+    tertiary = Color(0xFFD97706),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFEF3C7),
+    onTertiaryContainer = Color(0xFF78350F),
+    background = CrispLightCanvas,
+    onBackground = InkDark,
+    surface = PanelLight,
+    onSurface = InkDark,
+    surfaceVariant = PanelLightSubtle,
+    onSurfaceVariant = MutedLight,
+    outlineVariant = BorderLight
 )
 
 private val GrooveTypography = Typography(
     displaySmall = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 40.sp,
-        lineHeight = 44.sp,
+        fontSize = 42.sp,
+        lineHeight = 46.sp,
         letterSpacing = (-1).sp,
         fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.3).sp
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp
+        fontSize = 15.sp,
+        lineHeight = 20.sp
     ),
     bodyMedium = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
+        fontSize = 13.sp,
+        lineHeight = 18.sp
     ),
     labelMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.4.sp
     )
 )
 
 @Composable
 fun GrooveTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) HunterDarkColorScheme else HunterLightColorScheme,
         typography = GrooveTypography,
         content = content
     )
