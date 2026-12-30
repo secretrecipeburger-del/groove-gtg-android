@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import app.groove.gtg.data.GtgStorage
+import app.groove.gtg.model.AchievementItem
 import app.groove.gtg.model.AdjustmentResult
 import app.groove.gtg.model.DailyQuestEntry
 import app.groove.gtg.model.DailySessionLog
@@ -15,6 +16,7 @@ import app.groove.gtg.model.HunterState
 import app.groove.gtg.model.ProgressionSpeed
 import app.groove.gtg.model.SessionFeeling
 import app.groove.gtg.model.TargetRecord
+import app.groove.gtg.model.WeightEntry
 import app.groove.gtg.notifications.ReminderScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +39,9 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
     private val _levelUpNotice = MutableStateFlow<LevelUpNotice?>(null)
     val levelUpNotice: StateFlow<LevelUpNotice?> = _levelUpNotice.asStateFlow()
 
+    private val _achievementNotice = MutableStateFlow<AchievementItem?>(null)
+    val achievementNotice: StateFlow<AchievementItem?> = _achievementNotice.asStateFlow()
+
     init {
         val current = _state.value
         if (current.remindersEnabled) {
@@ -46,23 +51,43 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
                 current.reminderMinute
             )
         }
+        // Silently sync any already-unlocked achievements from prior versions
+        val (claimedState, _) = HunterEngine.claimNewAchievements(current, LocalDate.now().toEpochDay())
+        if (claimedState != current) {
+            _state.value = claimedState
+            storage.save(claimedState)
+        }
     }
 
     fun dismissLevelUpNotice() {
         _levelUpNotice.value = null
     }
 
-    private fun commit(updated: HunterState, exportCsv: Boolean = false) {
+    fun dismissAchievementNotice() {
+        _achievementNotice.value = null
+    }
+
+    private fun commit(updated: HunterState, exportCsv: Boolean = false, checkAchievements: Boolean = false) {
+        val today = LocalDate.now().toEpochDay()
         val oldRank = HunterEngine.rankInfo(_state.value.totalXp)
-        val newRank = HunterEngine.rankInfo(updated.totalXp)
 
         var finalState = updated
-        if (exportCsv && updated.autoSaveCsv) {
-            val file = storage.writeAutoCsv(updated)
-            if (file != null) {
-                finalState = updated.copy(lastCsvExportMillis = System.currentTimeMillis())
+        if (checkAchievements) {
+            val (withBadges, newlyUnlocked) = HunterEngine.claimNewAchievements(finalState, today)
+            finalState = withBadges
+            if (newlyUnlocked.isNotEmpty()) {
+                _achievementNotice.value = newlyUnlocked.first()
             }
         }
+
+        val newRank = HunterEngine.rankInfo(finalState.totalXp)
+        if (exportCsv && finalState.autoSaveCsv) {
+            val file = storage.writeAutoCsv(finalState)
+            if (file != null) {
+                finalState = finalState.copy(lastCsvExportMillis = System.currentTimeMillis())
+            }
+        }
+
         _state.value = finalState
         storage.save(finalState)
 
@@ -85,14 +110,16 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
         return updateQuestProgress(
             exercise = exercise,
             completedValue = if (markDone) exercise.dailyTarget else 0,
-            isDone = markDone
+            isDone = markDone,
+            feeling = existing?.feeling
         )
     }
 
     fun updateQuestProgress(
         exercise: Exercise,
         completedValue: Int,
-        isDone: Boolean
+        isDone: Boolean,
+        feeling: SessionFeeling? = null
     ): Boolean {
         val today = LocalDate.now().toEpochDay()
         val current = _state.value
@@ -108,7 +135,9 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             completedValue = completedValue.coerceAtLeast(0),
             targetAtTime = exercise.dailyTarget,
             isDone = isDone,
-            timestampMillis = System.currentTimeMillis()
+            timestampMillis = System.currentTimeMillis(),
+            feeling = existing?.feeling,
+            calibrated = existing?.calibrated ?: false
         )
         val nextEntries = current.questEntries
             .filterNot { it.epochDay == today && it.exerciseId == exercise.id } + updatedEntry
@@ -136,15 +165,38 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
         val nextSessions = current.dailySessions
             .filterNot { it.epochDay == today } + updatedSession
 
-        commit(
-            current.copy(
-                questEntries = nextEntries,
-                dailySessions = nextSessions.sortedBy { it.epochDay },
-                totalXp = (current.totalXp + xpDelta).coerceAtLeast(0)
-            ),
-            exportCsv = true
+        var nextState = current.copy(
+            questEntries = nextEntries,
+            dailySessions = nextSessions.sortedBy { it.epochDay },
+            totalXp = (current.totalXp + xpDelta).coerceAtLeast(0)
         )
+
+        if (feeling != null) {
+            val (calibratedState, _) = HunterEngine.applyExerciseFeedback(
+                state = nextState,
+                exerciseId = exercise.id,
+                todayEpochDay = today,
+                feeling = feeling
+            )
+            nextState = calibratedState
+        }
+
+        commit(nextState, exportCsv = true, checkAchievements = true)
         return nowClearedAll && !wasClearedAll
+    }
+
+    fun submitExerciseFeedback(exerciseId: String, feeling: SessionFeeling): AdjustmentResult? {
+        val today = LocalDate.now().toEpochDay()
+        val (nextState, result) = HunterEngine.applyExerciseFeedback(
+            state = _state.value,
+            exerciseId = exerciseId,
+            todayEpochDay = today,
+            feeling = feeling
+        )
+        if (result != null) {
+            commit(nextState, exportCsv = true, checkAchievements = true)
+        }
+        return result
     }
 
     fun submitDailyFeedback(feeling: SessionFeeling): Pair<List<AdjustmentResult>, Int> {
@@ -154,7 +206,7 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             todayEpochDay = today,
             feeling = feeling
         )
-        commit(nextState, exportCsv = true)
+        commit(nextState, exportCsv = true, checkAchievements = true)
         return results to xpBonus
     }
 
@@ -228,14 +280,27 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateBodyMetrics(weightKg: Float, heightCm: Float) {
         val current = _state.value
+        val today = LocalDate.now().toEpochDay()
+        val safeWeight = weightKg.coerceIn(30f, 200f)
+        val safeHeight = heightCm.coerceIn(120f, 230f)
+        val nextHistory = (current.weightHistory.filterNot { it.epochDay == today } +
+            WeightEntry(today, safeWeight))
+            .sortedBy { it.epochDay }
+            .takeLast(120)
+
         commit(
             current.copy(
                 bodyProfile = current.bodyProfile.copy(
-                    weightKg = weightKg.coerceIn(30f, 200f),
-                    heightCm = heightCm.coerceIn(120f, 230f)
-                )
+                    weightKg = safeWeight,
+                    heightCm = safeHeight
+                ),
+                weightHistory = nextHistory
             )
         )
+    }
+
+    fun logTodayWeight(weightKg: Float) {
+        updateBodyMetrics(weightKg, _state.value.bodyProfile.heightCm)
     }
 
     fun adjustBodyVisualOffset(delta: Int) {
@@ -262,6 +327,26 @@ class GtgViewModel(application: Application) : AndroidViewModel(application) {
             commit(_state.value.copy(lastCsvExportMillis = System.currentTimeMillis()))
         }
         return ok
+    }
+
+    fun backupJsonToUri(uri: Uri): Boolean {
+        return storage.writeJsonBackupToUri(uri, _state.value)
+    }
+
+    fun restoreJsonFromUri(uri: Uri): Boolean {
+        val restored = storage.readJsonBackupFromUri(uri) ?: return false
+        _state.value = restored
+        storage.save(restored)
+        if (restored.remindersEnabled) {
+            ReminderScheduler.scheduleDailyReminder(
+                getApplication(),
+                restored.reminderHour,
+                restored.reminderMinute
+            )
+        } else {
+            ReminderScheduler.cancelDailyReminder(getApplication())
+        }
+        return true
     }
 
     fun prepareCsvFileForShare(): File? {

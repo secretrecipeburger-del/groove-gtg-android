@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
 private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val levelUpNotice by viewModel.levelUpNotice.collectAsState()
+    val achievementNotice by viewModel.achievementNotice.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -106,6 +107,32 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
             scope.launch {
                 snackbarHostState.showSnackbar(
                     if (ok) "CSV saved successfully!" else "Could not save CSV file"
+                )
+            }
+        }
+    }
+
+    val backupJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val ok = viewModel.backupJsonToUri(uri)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (ok) "JSON backup saved!" else "Could not create backup"
+                )
+            }
+        }
+    }
+
+    val restoreJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val ok = viewModel.restoreJsonFromUri(uri)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (ok) "Backup restored successfully!" else "Invalid backup file"
                 )
             }
         }
@@ -184,19 +211,25 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
                         if (clearedNow) {
                             scope.launch {
                                 snackbarHostState.showSnackbar(
-                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP · Rate today below",
+                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP · Rate remaining below",
                                     duration = SnackbarDuration.Short
                                 )
                             }
                         }
                     },
-                    onUpdateProgress = { ex, value, isDone ->
-                        val clearedNow = viewModel.updateQuestProgress(ex, value, isDone)
+                    onUpdateProgress = { ex, value, isDone, feeling ->
+                        val clearedNow = viewModel.updateQuestProgress(ex, value, isDone, feeling)
                         if (clearedNow) {
                             scope.launch {
                                 snackbarHostState.showSnackbar(
-                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP · Rate today below",
+                                    message = "QUEST CLEARED! +${HunterEngine.XP_QUEST_CLEAR_BONUS} XP",
                                     duration = SnackbarDuration.Short
+                                )
+                            }
+                        } else if (feeling != null) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = "${ex.name} calibrated (${feeling.label}) for tomorrow"
                                 )
                             }
                         }
@@ -236,6 +269,10 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
                 GrooveTab.STATS -> HistoryScreen(
                     state = state,
                     onAdjustBodyOffset = viewModel::adjustBodyVisualOffset,
+                    onLogTodayWeight = { w ->
+                        viewModel.logTodayWeight(w)
+                        scope.launch { snackbarHostState.showSnackbar("Weight logged: $w kg") }
+                    },
                     modifier = contentModifier
                 )
 
@@ -259,6 +296,12 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
                         createCsvLauncher.launch("groove_logs_${LocalDate.now()}.csv")
                     },
                     onShareCsv = ::shareCsvFile,
+                    onBackupJson = {
+                        backupJsonLauncher.launch("groove_backup_${LocalDate.now()}.json")
+                    },
+                    onRestoreJson = {
+                        restoreJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                    },
                     onResetProgress = {
                         viewModel.resetProgress()
                         scope.launch { snackbarHostState.showSnackbar("Progress reset") }
@@ -268,35 +311,67 @@ private fun GrooveApp(viewModel: GtgViewModel = viewModel()) {
             }
         }
 
-        levelUpNotice?.let { notice ->
+        // Achievement Unlocked popup
+        achievementNotice?.let { badge ->
             AlertDialog(
-                onDismissRequest = viewModel::dismissLevelUpNotice,
+                onDismissRequest = viewModel::dismissAchievementNotice,
                 title = {
                     Text(
-                        text = "SYSTEM · LEVEL UP!",
-                        color = MaterialTheme.colorScheme.primary,
+                        text = "ACHIEVEMENT UNLOCKED!",
+                        color = MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(badge.title, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "You reached Level ${notice.newLevel} (${notice.rankLabel})",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Title unlocked: ${notice.title}. Keep showing up at ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}.",
+                            text = "${badge.subtitle} · Bonus +${badge.xpReward} XP awarded!",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 confirmButton = {
-                    Button(onClick = viewModel::dismissLevelUpNotice) {
-                        Text("Continue")
+                    Button(onClick = viewModel::dismissAchievementNotice) {
+                        Text("Claim ✓")
                     }
                 }
             )
+        }
+
+        // Level-Up Celebration popup (shows after achievement dialog closes if both happen)
+        if (achievementNotice == null) {
+            levelUpNotice?.let { notice ->
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissLevelUpNotice,
+                    title = {
+                        Text(
+                            text = "SYSTEM · LEVEL UP!",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "You reached Level ${notice.newLevel} (${notice.rankLabel})",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Title unlocked: ${notice.title}. Keep showing up at ${HunterEngine.formatReminderTime(state.reminderHour, state.reminderMinute)}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = viewModel::dismissLevelUpNotice) {
+                            Text("Continue")
+                        }
+                    }
+                )
+            }
         }
     }
 }

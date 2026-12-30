@@ -32,6 +32,11 @@ data class BodyProfile(
     val visualBuildOffset: Int = 0 // -3 (slimmer) .. 0 (BMI baseline) .. +5 (more muscular)
 )
 
+data class WeightEntry(
+    val epochDay: Long,
+    val weightKg: Float
+)
+
 data class TargetRecord(
     val epochDay: Long,
     val targetValue: Int
@@ -57,7 +62,9 @@ data class DailyQuestEntry(
     val completedValue: Int,
     val targetAtTime: Int,
     val isDone: Boolean,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val feeling: SessionFeeling? = null,
+    val calibrated: Boolean = false
 )
 
 data class DailySessionLog(
@@ -79,6 +86,16 @@ data class HunterRankInfo(
     val progress: Float
 )
 
+data class StreakStatus(
+    val currentStreak: Int,
+    val bestStreak: Int,
+    val shieldsAvailable: Int,
+    val shieldsEarnedTotal: Int,
+    val shieldsUsed: Int,
+    val shieldedEpochDays: Set<Long>,
+    val protectedRecently: Boolean
+)
+
 data class AdjustmentResult(
     val exerciseId: String,
     val name: String,
@@ -98,7 +115,8 @@ data class HeatmapDay(
     val epochDay: Long,
     val completedCount: Int,
     val totalCount: Int,
-    val intensityLevel: Int // 0 = missed, 1 = partial, 2 = strong, 3 = quest cleared
+    val intensityLevel: Int, // 0 = missed, 1 = partial, 2 = strong, 3 = quest cleared
+    val shielded: Boolean = false
 )
 
 data class CategoryStat(
@@ -130,7 +148,7 @@ data class BodySimulation(
     val bmiLabel: String,
     val buildLabel: String,
     val previewDays: Int,
-    val shoulderFactor: Float, // width scale
+    val shoulderFactor: Float,
     val armFactor: Float,
     val chestFactor: Float,
     val waistFactor: Float,
@@ -156,6 +174,8 @@ data class HunterState(
     val remindersEnabled: Boolean = true,
     val darkTheme: Boolean = true,
     val bodyProfile: BodyProfile = BodyProfile(),
+    val weightHistory: List<WeightEntry> = emptyList(),
+    val claimedAchievementIds: Set<String> = emptySet(),
     val progressionSpeed: ProgressionSpeed = ProgressionSpeed.BALANCED,
     val autoSaveCsv: Boolean = true,
     val lastCsvExportMillis: Long? = null

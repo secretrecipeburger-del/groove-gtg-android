@@ -134,6 +134,8 @@ object HunterEngine {
             remindersEnabled = true,
             darkTheme = true,
             bodyProfile = BodyProfile(),
+            weightHistory = listOf(WeightEntry(todayEpochDay, 70f)),
+            claimedAchievementIds = emptySet(),
             progressionSpeed = ProgressionSpeed.BALANCED,
             autoSaveCsv = true
         )
@@ -158,6 +160,84 @@ object HunterEngine {
             xpInLevel = xpInLevel,
             xpPerLevel = XP_PER_LEVEL,
             progress = xpInLevel.toFloat() / XP_PER_LEVEL.toFloat()
+        )
+    }
+
+    /**
+     * Real Grace Shield streak protection:
+     * Earn 1 shield for every 7 cleared days (up to 2 active reserve).
+     * When walking backward from today (or yesterday), a single missed day can be
+     * bridged automatically by an earned shield so momentum stays unbroken.
+     */
+    fun computeStreakStatus(
+        sessions: List<DailySessionLog>,
+        todayEpochDay: Long
+    ): StreakStatus {
+        val activeDays = sessions
+            .filter { it.completedCount > 0 }
+            .map { it.epochDay }
+            .toSet()
+
+        val clearedDaysCount = sessions.count { it.clearedAll }
+        val shieldsEarnedTotal = (clearedDaysCount / 7).coerceAtMost(2)
+
+        if (activeDays.isEmpty()) {
+            return StreakStatus(
+                currentStreak = 0,
+                bestStreak = 0,
+                shieldsAvailable = shieldsEarnedTotal,
+                shieldsEarnedTotal = shieldsEarnedTotal,
+                shieldsUsed = 0,
+                shieldedEpochDays = emptySet(),
+                protectedRecently = false
+            )
+        }
+
+        val shielded = mutableSetOf<Long>()
+        var remainingShields = shieldsEarnedTotal
+        var cursor = todayEpochDay
+        var currentStreak = 0
+
+        if (cursor !in activeDays) {
+            if ((cursor - 1) in activeDays) {
+                // Today just isn't done yet; don't consume a shield for today!
+                cursor -= 1
+            } else if ((cursor - 2) in activeDays && remainingShields > 0) {
+                // Yesterday was missed, bridge it with a Grace Shield!
+                remainingShields -= 1
+                shielded.add(cursor - 1)
+                currentStreak += 1 // count shielded day as protected continuity
+                cursor -= 2
+            } else {
+                cursor = Long.MIN_VALUE
+            }
+        }
+
+        while (cursor != Long.MIN_VALUE) {
+            if (cursor in activeDays) {
+                currentStreak += 1
+                cursor -= 1
+            } else if ((cursor - 1) in activeDays && remainingShields > 0) {
+                remainingShields -= 1
+                shielded.add(cursor)
+                currentStreak += 1
+                cursor -= 1
+            } else {
+                break
+            }
+        }
+
+        val shieldsUsed = shieldsEarnedTotal - remainingShields
+        val protectedRecently = shielded.any { it >= todayEpochDay - 2 }
+
+        return StreakStatus(
+            currentStreak = currentStreak,
+            bestStreak = max(currentStreak, computeBestStreak(sessions)),
+            shieldsAvailable = remainingShields,
+            shieldsEarnedTotal = shieldsEarnedTotal,
+            shieldsUsed = shieldsUsed,
+            shieldedEpochDays = shielded,
+            protectedRecently = protectedRecently
         )
     }
 
@@ -247,6 +327,49 @@ object HunterEngine {
         )
     }
 
+    /**
+     * Calibrates a single exercise independently for today (preventing double-adjustment).
+     */
+    fun applyExerciseFeedback(
+        state: HunterState,
+        exerciseId: String,
+        todayEpochDay: Long,
+        feeling: SessionFeeling
+    ): Pair<HunterState, AdjustmentResult?> {
+        val ex = state.exercises.find { it.id == exerciseId } ?: return state to null
+        val existingEntry = state.questEntries.find {
+            it.epochDay == todayEpochDay && it.exerciseId == exerciseId
+        }
+        if (existingEntry?.calibrated == true) {
+            return state to null
+        }
+
+        val (updatedEx, result) = computeAdjustment(ex, feeling, todayEpochDay, state.progressionSpeed)
+        val updatedExercises = state.exercises.map { if (it.id == exerciseId) updatedEx else it }
+        val updatedEntry = (existingEntry ?: DailyQuestEntry(
+            epochDay = todayEpochDay,
+            exerciseId = exerciseId,
+            completedValue = ex.dailyTarget,
+            targetAtTime = ex.dailyTarget,
+            isDone = true,
+            timestampMillis = System.currentTimeMillis()
+        )).copy(
+            feeling = feeling,
+            calibrated = true
+        )
+        val updatedEntries = state.questEntries
+            .filterNot { it.epochDay == todayEpochDay && it.exerciseId == exerciseId } + updatedEntry
+
+        val nextState = state.copy(
+            exercises = updatedExercises,
+            questEntries = updatedEntries
+        )
+        return nextState to result
+    }
+
+    /**
+     * Calibrates all exercises that have not already been individually rated today.
+     */
     fun applyDailyFeedback(
         state: HunterState,
         todayEpochDay: Long,
@@ -255,19 +378,29 @@ object HunterEngine {
         val existingSession = state.dailySessions.find { it.epochDay == todayEpochDay }
         val alreadyRated = existingSession?.feeling != null
 
+        val entryMap = state.questEntries
+            .filter { it.epochDay == todayEpochDay }
+            .associateBy { it.exerciseId }
+
         val results = mutableListOf<AdjustmentResult>()
         val updatedExercises = if (alreadyRated) {
             state.exercises
         } else {
             state.exercises.map { ex ->
-                val (nextEx, result) = computeAdjustment(ex, feeling, todayEpochDay, state.progressionSpeed)
-                results.add(result)
-                nextEx
+                val exEntry = entryMap[ex.id]
+                if (exEntry?.calibrated == true) {
+                    ex // Respect per-exercise feeling already applied!
+                } else {
+                    val (nextEx, result) = computeAdjustment(ex, feeling, todayEpochDay, state.progressionSpeed)
+                    results.add(result)
+                    nextEx
+                }
             }
         }
 
         val summary = when {
             alreadyRated -> existingSession?.adjustmentSummary ?: "Already calibrated for today."
+            results.isEmpty() -> "All exercises already individually calibrated today!"
             results.all { it.delta == 0 } && feeling == SessionFeeling.PERFECT ->
                 "Targets held steady to protect recovery — next micro-boost in 1–2 days!"
             else -> {
@@ -308,24 +441,28 @@ object HunterEngine {
         return Triple(nextState, results, bonusXp)
     }
 
-    fun computeCurrentStreak(sessions: List<DailySessionLog>, todayEpochDay: Long): Int {
-        val activeDays = sessions
-            .filter { it.completedCount > 0 }
-            .map { it.epochDay }
-            .toSet()
-        if (activeDays.isEmpty()) return 0
+    /**
+     * Checks and awards XP for newly unlocked achievements that have not been claimed yet.
+     */
+    fun claimNewAchievements(
+        state: HunterState,
+        todayEpochDay: Long
+    ): Pair<HunterState, List<AchievementItem>> {
+        val achievements = buildAchievements(state, todayEpochDay)
+        val newlyUnlocked = achievements.filter { it.unlocked && it.id !in state.claimedAchievementIds }
+        if (newlyUnlocked.isEmpty()) return state to emptyList()
 
-        var cursor = when {
-            todayEpochDay in activeDays -> todayEpochDay
-            (todayEpochDay - 1) in activeDays -> todayEpochDay - 1
-            else -> return 0
-        }
-        var streak = 0
-        while (cursor in activeDays) {
-            streak++
-            cursor--
-        }
-        return streak
+        val xpGain = newlyUnlocked.sumOf { it.xpReward }
+        val nextClaimed = state.claimedAchievementIds + newlyUnlocked.map { it.id }
+        val nextState = state.copy(
+            totalXp = state.totalXp + xpGain,
+            claimedAchievementIds = nextClaimed
+        )
+        return nextState to newlyUnlocked
+    }
+
+    fun computeCurrentStreak(sessions: List<DailySessionLog>, todayEpochDay: Long): Int {
+        return computeStreakStatus(sessions, todayEpochDay).currentStreak
     }
 
     fun computeBestStreak(sessions: List<DailySessionLog>): Int {
@@ -432,18 +569,20 @@ object HunterEngine {
     ): List<HeatmapDay> {
         val totalDays = weeks.coerceIn(4, 24) * 7
         val map = sessions.associateBy { it.epochDay }
+        val shieldedDays = computeStreakStatus(sessions, todayEpochDay).shieldedEpochDays
         return ((totalDays - 1) downTo 0).map { offset ->
             val day = todayEpochDay - offset
             val session = map[day]
             val done = session?.completedCount ?: 0
             val total = session?.totalCount ?: 0
+            val isShielded = day in shieldedDays
             val level = when {
                 done == 0 -> 0
                 session?.clearedAll == true -> 3
                 total > 0 && done >= ceil(total * 0.5).toInt() -> 2
                 else -> 1
             }
-            HeatmapDay(day, done, total, level)
+            HeatmapDay(day, done, total, level, shielded = isShielded)
         }
     }
 
@@ -554,7 +693,8 @@ object HunterEngine {
     fun buildAchievements(state: HunterState, todayEpochDay: Long): List<AchievementItem> {
         val totalDoneEntries = state.questEntries.count { it.isDone }
         val clearedDays = state.dailySessions.count { it.clearedAll }
-        val bestStreak = computeBestStreak(state.dailySessions)
+        val streakInfo = computeStreakStatus(state.dailySessions, todayEpochDay)
+        val bestStreak = streakInfo.bestStreak
         val ratedDays = state.dailySessions.count { it.feeling != null }
         val pushupsMax = state.exercises.find { it.id == "ex_pushups" }?.dailyTarget ?: 0
         val pullupsMax = state.exercises.find { it.id == "ex_pullups" }?.dailyTarget ?: 0
@@ -664,7 +804,7 @@ object HunterEngine {
 
     fun generateCsv(state: HunterState): String {
         val sb = StringBuilder()
-        sb.appendLine("date,exercise,category,unit,target,completed,done,session_feeling,xp_earned,timestamp")
+        sb.appendLine("date,exercise,category,unit,target,completed,done,exercise_feeling,session_feeling,xp_earned,timestamp")
         val exMap = state.exercises.associateBy { it.id }
         val sessMap = state.dailySessions.associateBy { it.epochDay }
         val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -679,6 +819,7 @@ object HunterEngine {
             val exName = (ex?.name ?: entry.exerciseId).replace(",", " ")
             val category = ex?.category?.label ?: "Custom"
             val unit = ex?.unit?.shortLabel ?: "reps"
+            val exFeeling = entry.feeling?.label ?: ""
             val feeling = sessMap[entry.epochDay]?.feeling?.label ?: ""
             val xp = sessMap[entry.epochDay]?.xpEarned ?: 0
             val ts = if (entry.timestampMillis > 0L) {
@@ -688,17 +829,16 @@ object HunterEngine {
                     .format(timeFmt)
             } else ""
 
-            sb.appendLine("$date,\"$exName\",$category,$unit,${entry.targetAtTime},${entry.completedValue},${entry.isDone},$feeling,$xp,$ts")
+            sb.appendLine("$date,\"$exName\",$category,$unit,${entry.targetAtTime},${entry.completedValue},${entry.isDone},$exFeeling,$feeling,$xp,$ts")
         }
 
-        // Also include session-only summaries if no entries exist on a day
         val entryDays = sortedEntries.map { it.epochDay }.toSet()
         state.dailySessions
             .filter { it.epochDay !in entryDays }
             .sortedBy { it.epochDay }
             .forEach { s ->
                 val date = LocalDate.ofEpochDay(s.epochDay).toString()
-                sb.appendLine("$date,\"Daily Summary\",ALL,sets,${s.totalCount},${s.completedCount},${s.clearedAll},${s.feeling?.label ?: ""},${s.xpEarned},")
+                sb.appendLine("$date,\"Daily Summary\",ALL,sets,${s.totalCount},${s.completedCount},${s.clearedAll},,${s.feeling?.label ?: ""},${s.xpEarned},")
             }
 
         return sb.toString()

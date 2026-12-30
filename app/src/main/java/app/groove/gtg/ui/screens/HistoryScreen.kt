@@ -3,6 +3,8 @@ package app.groove.gtg.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -26,7 +34,9 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +54,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.groove.gtg.model.AchievementItem
@@ -54,6 +65,7 @@ import app.groove.gtg.model.HunterEngine
 import app.groove.gtg.model.HunterState
 import app.groove.gtg.model.PersonalRecord
 import app.groove.gtg.model.ProgressionSpeed
+import app.groove.gtg.model.WeightEntry
 import app.groove.gtg.ui.WorkoutIcons
 import app.groove.gtg.ui.components.BodySimulatorCard
 import app.groove.gtg.ui.components.WebRadarChartCard
@@ -67,12 +79,14 @@ import kotlin.math.roundToInt
 fun HistoryScreen(
     state: HunterState,
     onAdjustBodyOffset: (Int) -> Unit,
+    onLogTodayWeight: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now().toEpochDay()
     val rank = remember(state.totalXp) { HunterEngine.rankInfo(state.totalXp) }
-    val streak = remember(state.dailySessions, today) { HunterEngine.computeCurrentStreak(state.dailySessions, today) }
-    val bestStreak = remember(state.dailySessions) { HunterEngine.computeBestStreak(state.dailySessions) }
+    val streakStatus = remember(state.dailySessions, today) {
+        HunterEngine.computeStreakStatus(state.dailySessions, today)
+    }
     val clearedCount = remember(state.dailySessions) { state.dailySessions.count { it.clearedAll } }
     val radarMetrics = remember(state, today) { HunterEngine.buildRadarMetrics(state, today) }
     val achievements = remember(state, today) { HunterEngine.buildAchievements(state, today) }
@@ -92,6 +106,9 @@ fun HistoryScreen(
     val selectedExercise = state.exercises.find { it.id == selectedExerciseId }
         ?: state.exercises.firstOrNull()
 
+    var inspectedDay by remember { mutableStateOf<HeatmapDay?>(null) }
+    var showWeightDialog by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -107,7 +124,7 @@ fun HistoryScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Swipe graphs & calendar left/right to explore past & future.",
+                    text = "Tap any calendar tile to inspect that day's logs.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -163,9 +180,10 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MetricTile("Streak", "${streak}d", Modifier.weight(1f))
-                        MetricTile("Best", "${bestStreak}d", Modifier.weight(1f))
+                        MetricTile("Streak", "${streakStatus.currentStreak}d", Modifier.weight(1f))
+                        MetricTile("Best", "${streakStatus.bestStreak}d", Modifier.weight(1f))
                         MetricTile("Cleared", "$clearedCount", Modifier.weight(1f))
+                        MetricTile("Shields", "${streakStatus.shieldsAvailable}", Modifier.weight(1f))
                     }
                 }
             }
@@ -176,7 +194,7 @@ fun HistoryScreen(
             WebRadarChartCard(metrics = radarMetrics)
         }
 
-        // Body Evolution Simulator (+/- manual offset + Now/+30d/+90d/+180d)
+        // Body Evolution Simulator
         item {
             BodySimulatorCard(
                 profile = state.bodyProfile,
@@ -184,6 +202,16 @@ fun HistoryScreen(
                 selectedPreviewDays = previewDays,
                 onSelectPreviewDays = { previewDays = it },
                 onAdjustOffset = onAdjustBodyOffset
+            )
+        }
+
+        // Weight & BMI History Line Graph
+        item {
+            WeightTrendCard(
+                weightHistory = state.weightHistory,
+                currentWeightKg = state.bodyProfile.weightKg,
+                heightCm = state.bodyProfile.heightCm,
+                onLogWeight = { showWeightDialog = true }
             )
         }
 
@@ -227,11 +255,12 @@ fun HistoryScreen(
             }
         }
 
-        // Horizontally Scrollable 16-Week Calendar Heatmap
+        // Horizontally Scrollable 16-Week Calendar Heatmap (clickable tiles!)
         item {
             ScrollableCalendarHeatmapCard(
                 days = calendar,
-                todayEpochDay = today
+                todayEpochDay = today,
+                onDayTap = { inspectedDay = it }
             )
         }
 
@@ -247,6 +276,239 @@ fun HistoryScreen(
 
         item { Spacer(modifier = Modifier.height(10.dp)) }
     }
+
+    inspectedDay?.let { day ->
+        DayInspectorDialog(
+            day = day,
+            state = state,
+            onDismiss = { inspectedDay = null }
+        )
+    }
+
+    if (showWeightDialog) {
+        LogWeightDialog(
+            currentWeight = state.bodyProfile.weightKg,
+            onDismiss = { showWeightDialog = false },
+            onSave = { weight ->
+                onLogTodayWeight(weight)
+                showWeightDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun WeightTrendCard(
+    weightHistory: List<WeightEntry>,
+    currentWeightKg: Float,
+    heightCm: Float,
+    onLogWeight: () -> Unit
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val bmi = HunterEngine.computeBmi(currentWeightKg, heightCm)
+    val sorted = remember(weightHistory, currentWeightKg) {
+        if (weightHistory.isEmpty()) {
+            listOf(WeightEntry(LocalDate.now().toEpochDay(), currentWeightKg))
+        } else {
+            weightHistory.sortedBy { it.epochDay }.takeLast(30)
+        }
+    }
+    val delta = sorted.last().weightKg - sorted.first().weightKg
+    val deltaStr = when {
+        delta > 0.05f -> "+${String.format(Locale.US, "%.1f", delta)} kg"
+        delta < -0.05f -> "${String.format(Locale.US, "%.1f", delta)} kg"
+        else -> "Steady"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Weight & BMI Trend", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "${String.format(Locale.US, "%.1f", currentWeightKg)} kg · BMI ${String.format(Locale.US, "%.1f", bmi)} · $deltaStr",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onLogWeight) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text("Log")
+                }
+            }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(100.dp)
+            ) {
+                val padX = 12.dp.toPx()
+                val padY = 12.dp.toPx()
+                val w = size.width - padX * 2
+                val h = size.height - padY * 2
+                val minW = (sorted.minOf { it.weightKg } - 1.5f).coerceAtLeast(30f)
+                val maxW = sorted.maxOf { it.weightKg } + 1.5f
+
+                listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
+                    val y = padY + h * frac
+                    drawLine(
+                        color = gridColor.copy(alpha = 0.4f),
+                        start = Offset(padX, y),
+                        end = Offset(size.width - padX, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                if (sorted.size >= 2) {
+                    val path = Path()
+                    sorted.forEachIndexed { idx, entry ->
+                        val x = padX + (idx.toFloat() / (sorted.size - 1).toFloat()) * w
+                        val y = padY + h - ((entry.weightKg - minW) / (maxW - minW).coerceAtLeast(1f)) * h
+                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(path, primary, style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round))
+                }
+
+                sorted.forEachIndexed { idx, entry ->
+                    val x = if (sorted.size == 1) size.width / 2f else padX + (idx.toFloat() / (sorted.size - 1).toFloat()) * w
+                    val y = padY + h - ((entry.weightKg - minW) / (maxW - minW).coerceAtLeast(1f)) * h
+                    drawCircle(primary, 4.dp.toPx(), Offset(x, y))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogWeightDialog(
+    currentWeight: Float,
+    onDismiss: () -> Unit,
+    onSave: (Float) -> Unit
+) {
+    var text by remember { mutableStateOf(String.format(Locale.US, "%.1f", currentWeight)) }
+    val parsed = text.toFloatOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log Today's Weight") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) },
+                label = { Text("Weight (kg)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { parsed?.let(onSave) },
+                enabled = parsed != null && parsed in 30f..200f
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun DayInspectorDialog(
+    day: HeatmapDay,
+    state: HunterState,
+    onDismiss: () -> Unit
+) {
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
+    val dateLabel = LocalDate.ofEpochDay(day.epochDay).format(dateFmt)
+    val session = state.dailySessions.find { it.epochDay == day.epochDay }
+    val entries = state.questEntries
+        .filter { it.epochDay == day.epochDay }
+        .associateBy { it.exerciseId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(dateLabel, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                if (day.shielded) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            "Grace Shield protected streak",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (session == null && entries.isEmpty()) {
+                    Text(
+                        text = if (day.shielded) {
+                            "Rest day covered by your Grace Shield."
+                        } else {
+                            "No exercises logged on this day."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "Completed: ${day.completedCount}/${day.totalCount.coerceAtLeast(state.exercises.size)} · Feeling: ${session?.feeling?.label ?: "—"} · +${session?.xpEarned ?: 0} XP",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    entries.values.forEach { entry ->
+                        val ex = state.exercises.find { it.id == entry.exerciseId }
+                        val unit = ex?.unit ?: ExerciseUnit.REPS
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${if (entry.isDone) "✓" else "•"} ${ex?.name ?: entry.exerciseId}",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "${HunterEngine.formatTarget(entry.completedValue, unit)}${entry.feeling?.let { " · ${it.label}" } ?: ""}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable
@@ -255,7 +517,7 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-            .padding(vertical = 10.dp, horizontal = 8.dp),
+            .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -324,12 +586,9 @@ private fun ScrollableGrowthChartCard(
                     modifier = Modifier.size(22.dp)
                 )
                 Column {
+                    Text("${exercise.name} Growth Curve", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "${exercise.name} Growth Curve",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Swipe chart horizontally for past records & 90-day forecast",
+                        text = "Swipe horizontally for past records & 90-day forecast",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -353,7 +612,6 @@ private fun ScrollableGrowthChartCard(
                 }
             }
 
-            // Horizontally scrollable chart viewport
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -384,7 +642,6 @@ private fun ScrollableGrowthChartCard(
                         )
                     }
 
-                    // Vertical marker for Today
                     val tx = mapX(0)
                     drawLine(
                         color = actualColor.copy(alpha = 0.35f),
@@ -444,7 +701,6 @@ private fun ScrollableGrowthChartCard(
                     }
                 }
 
-                // Scrollable X-axis labels aligned beneath the canvas
                 Row(
                     modifier = Modifier
                         .width(chartWidthDp)
@@ -480,16 +736,17 @@ private fun ScrollableGrowthChartCard(
 @Composable
 private fun ScrollableCalendarHeatmapCard(
     days: List<HeatmapDay>,
-    todayEpochDay: Long
+    todayEpochDay: Long,
+    onDayTap: (HeatmapDay) -> Unit
 ) {
     val cleared = MaterialTheme.colorScheme.secondary
+    val primary = MaterialTheme.colorScheme.primary
     val empty = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     val activeDays = days.count { it.completedCount > 0 }
     val weeks = remember(days) { days.chunked(7) }
     val monthFmt = remember { DateTimeFormatter.ofPattern("MMM", Locale.US) }
     val scrollState = rememberScrollState()
 
-    // Auto-scroll to latest week on the right edge
     LaunchedEffect(weeks.size) {
         scrollState.scrollTo(scrollState.maxValue)
     }
@@ -512,7 +769,7 @@ private fun ScrollableCalendarHeatmapCard(
                 Column {
                     Text("16-Week Quest Calendar", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Swipe left to view older months",
+                        text = "Swipe left for older months · tap a day for details",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -551,10 +808,11 @@ private fun ScrollableCalendarHeatmapCard(
                         )
                         week.forEach { day ->
                             val isToday = day.epochDay == todayEpochDay
-                            val color = when (day.intensityLevel) {
-                                0 -> empty
-                                1 -> cleared.copy(alpha = 0.30f)
-                                2 -> cleared.copy(alpha = 0.65f)
+                            val color = when {
+                                day.shielded -> primary.copy(alpha = 0.45f)
+                                day.intensityLevel == 0 -> empty
+                                day.intensityLevel == 1 -> cleared.copy(alpha = 0.30f)
+                                day.intensityLevel == 2 -> cleared.copy(alpha = 0.65f)
                                 else -> cleared
                             }
                             Box(
@@ -563,12 +821,15 @@ private fun ScrollableCalendarHeatmapCard(
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(color)
                                     .then(
-                                        if (isToday) {
-                                            Modifier.background(
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                        if (isToday || day.shielded) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                primary,
+                                                RoundedCornerShape(5.dp)
                                             )
                                         } else Modifier
                                     )
+                                    .clickable { onDayTap(day) }
                             )
                         }
                     }
@@ -648,10 +909,7 @@ private fun AchievementsSectionCard(achievements: List<AchievementItem>) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Hunter Achievements",
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text("Hunter Achievements", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "$unlockedCount / ${achievements.size}",
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -689,7 +947,7 @@ private fun AchievementsSectionCard(achievements: List<AchievementItem>) {
                                 color = if (item.unlocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (item.unlocked) "+${item.xpReward} XP" else item.currentText,
+                                text = if (item.unlocked) "+${item.xpReward} XP claimed" else item.currentText,
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = if (item.unlocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                             )

@@ -76,7 +76,7 @@ import java.time.LocalDate
 fun TodayScreen(
     state: HunterState,
     onToggleExercise: (Exercise) -> Unit,
-    onUpdateProgress: (Exercise, Int, Boolean) -> Unit,
+    onUpdateProgress: (Exercise, Int, Boolean, SessionFeeling?) -> Unit,
     onSubmitFeeling: (SessionFeeling) -> Unit,
     onToggleTheme: () -> Unit,
     onOpenReminderSettings: () -> Unit,
@@ -85,11 +85,8 @@ fun TodayScreen(
     val today = LocalDate.now().toEpochDay()
     val haptic = LocalHapticFeedback.current
     val rank = remember(state.totalXp) { HunterEngine.rankInfo(state.totalXp) }
-    val streak = remember(state.dailySessions, today) {
-        HunterEngine.computeCurrentStreak(state.dailySessions, today)
-    }
-    val shields = remember(state.dailySessions) {
-        HunterEngine.graceShieldsAvailable(state.dailySessions)
+    val streakStatus = remember(state.dailySessions, today) {
+        HunterEngine.computeStreakStatus(state.dailySessions, today)
     }
     val quote = remember(today) { HunterEngine.dailySystemQuote(today) }
     val todayEntries = remember(state.questEntries, today) {
@@ -162,11 +159,11 @@ fun TodayScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "${streak}d streak · ${rank.xpInLevel}/${rank.xpPerLevel} XP",
+                                            text = "${streakStatus.currentStreak}d streak · ${rank.xpInLevel}/${rank.xpPerLevel} XP",
                                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        if (shields > 0) {
+                                        if (streakStatus.shieldsAvailable > 0 || streakStatus.shieldsUsed > 0) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(
                                                     imageVector = Icons.Outlined.Shield,
@@ -175,7 +172,7 @@ fun TodayScreen(
                                                     modifier = Modifier.size(13.dp)
                                                 )
                                                 Text(
-                                                    text = "$shields",
+                                                    text = "${streakStatus.shieldsAvailable}",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = MaterialTheme.colorScheme.secondary
                                                 )
@@ -249,6 +246,36 @@ fun TodayScreen(
                 }
             }
 
+            // Real Grace Shield activation notice
+            if (streakStatus.protectedRecently) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "SYSTEM: Grace Shield protected your ${streakStatus.currentStreak}-day streak!",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
             // Main SYSTEM Daily Quest Card
             item {
                 Card(
@@ -286,8 +313,9 @@ fun TodayScreen(
                                     }
                                 )
                                 Text(
-                                    text = "Prepare to Become Strong",
-                                    style = MaterialTheme.typography.titleMedium
+                                    text = "Tap a row to adjust reps or rate it individually",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Text(
@@ -354,7 +382,7 @@ fun TodayScreen(
                 }
             }
 
-            // Post-Workout Feedback Card
+            // Post-Workout Feedback Card (calibrates remaining unrated exercises)
             item {
                 AnimatedVisibility(
                     visible = allCleared || todaySession?.feeling != null || doneCount >= (totalCount / 2).coerceAtLeast(1),
@@ -373,7 +401,6 @@ fun TodayScreen(
                 }
             }
 
-            // Subtle daily system discipline quote
             item {
                 Text(
                     text = "“$quote”",
@@ -390,14 +417,16 @@ fun TodayScreen(
     }
 
     timerExercise?.let { ex ->
+        val currentEntry = todayEntries[ex.id]
         CountdownTimerDialog(
             exercise = ex,
+            initialFeeling = currentEntry?.feeling,
             onDismiss = { timerExercise = null },
-            onComplete = { secondsDone ->
+            onComplete = { secondsDone, feeling ->
                 if (!allCleared && doneCount == totalCount - 1 && secondsDone >= ex.dailyTarget) {
                     burstKey++
                 }
-                onUpdateProgress(ex, secondsDone, secondsDone >= ex.dailyTarget)
+                onUpdateProgress(ex, secondsDone, secondsDone >= ex.dailyTarget, feeling)
                 timerExercise = null
             }
         )
@@ -407,13 +436,15 @@ fun TodayScreen(
         val currentEntry = todayEntries[ex.id]
         AdjustRepsDialog(
             exercise = ex,
-            initialReps = currentEntry?.completedValue ?: ex.dailyTarget,
+            initialReps = currentEntry?.completedValue?.takeIf { it > 0 } ?: ex.dailyTarget,
+            initialFeeling = currentEntry?.feeling,
+            alreadyCalibrated = currentEntry?.calibrated == true,
             onDismiss = { adjustExercise = null },
-            onSave = { reps ->
+            onSave = { reps, feeling ->
                 if (!allCleared && doneCount == totalCount - 1 && reps >= ex.dailyTarget) {
                     burstKey++
                 }
-                onUpdateProgress(ex, reps, reps >= ex.dailyTarget)
+                onUpdateProgress(ex, reps, reps >= ex.dailyTarget, feeling)
                 adjustExercise = null
             }
         )
@@ -485,7 +516,18 @@ private fun QuestExerciseRow(
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    if (exercise.lastDelta != 0) {
+                    if (entry?.feeling != null) {
+                        val badgeColor = when (entry.feeling) {
+                            SessionFeeling.EASY -> MaterialTheme.colorScheme.secondary
+                            SessionFeeling.PERFECT -> MaterialTheme.colorScheme.primary
+                            SessionFeeling.HARD -> MaterialTheme.colorScheme.tertiary
+                        }
+                        Text(
+                            text = entry.feeling.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = badgeColor
+                        )
+                    } else if (exercise.lastDelta != 0) {
                         val positive = exercise.lastDelta > 0
                         Text(
                             text = if (positive) "+${exercise.lastDelta}" else "${exercise.lastDelta}",
@@ -612,11 +654,11 @@ private fun DailyFeedbackCard(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (allCleared) "Quest Cleared! How did it feel?" else "Rate today's difficulty",
+                        text = if (allCleared) "Quest Cleared! Rate remaining exercises" else "Overall difficulty rating",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Tomorrow's targets auto-adjust safely for daily training.",
+                        text = "Applies only to exercises you didn't rate individually.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -663,17 +705,21 @@ private fun DailyFeedbackCard(
 private fun AdjustRepsDialog(
     exercise: Exercise,
     initialReps: Int,
+    initialFeeling: SessionFeeling?,
+    alreadyCalibrated: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Int) -> Unit
+    onSave: (Int, SessionFeeling?) -> Unit
 ) {
     var count by remember { mutableIntStateOf(initialReps.coerceAtLeast(1)) }
+    var selectedFeeling by remember { mutableStateOf(initialFeeling) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(exercise.name) },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -716,17 +762,69 @@ private fun AdjustRepsDialog(
                         }
                     }
                 }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (alreadyCalibrated) {
+                            "Already rated today (${initialFeeling?.label ?: "Saved"})"
+                        } else {
+                            "How did ${exercise.name} feel? (optional)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!alreadyCalibrated) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SessionFeeling.entries.forEach { feeling ->
+                                val active = selectedFeeling == feeling
+                                val bg = when {
+                                    active && feeling == SessionFeeling.EASY -> MaterialTheme.colorScheme.secondaryContainer
+                                    active && feeling == SessionFeeling.HARD -> MaterialTheme.colorScheme.tertiaryContainer
+                                    active -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
+                                val fg = when {
+                                    active && feeling == SessionFeeling.EASY -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    active && feeling == SessionFeeling.HARD -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    active -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(bg)
+                                        .clickable {
+                                            selectedFeeling = if (selectedFeeling == feeling) null else feeling
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = feeling.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = fg
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(count) }) {
+            Button(onClick = { onSave(count, selectedFeeling) }) {
                 Text(if (count >= exercise.dailyTarget) "Complete ✓" else "Save Partial")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }

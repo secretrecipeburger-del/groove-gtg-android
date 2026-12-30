@@ -73,6 +73,8 @@ fun SettingsScreen(
     onSetAutoSaveCsv: (Boolean) -> Unit,
     onExportCsv: () -> Unit,
     onShareCsv: () -> Unit,
+    onBackupJson: () -> Unit,
+    onRestoreJson: () -> Unit,
     onResetProgress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -371,6 +373,31 @@ fun SettingsScreen(
                             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.size(6.dp))
                             Text("Share")
+                        }
+                    }
+
+                    Text(
+                        text = "Full App Backup (JSON)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onBackupJson,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Backup JSON")
+                        }
+                        OutlinedButton(
+                            onClick = onRestoreJson,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Restore JSON")
                         }
                     }
                 }

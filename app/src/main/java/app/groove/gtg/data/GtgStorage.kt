@@ -13,6 +13,7 @@ import app.groove.gtg.model.HunterState
 import app.groove.gtg.model.ProgressionSpeed
 import app.groove.gtg.model.SessionFeeling
 import app.groove.gtg.model.TargetRecord
+import app.groove.gtg.model.WeightEntry
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,6 +38,22 @@ object HunterJsonCodec {
                 .put("heightCm", state.bodyProfile.heightCm.toDouble())
                 .put("visualBuildOffset", state.bodyProfile.visualBuildOffset)
         )
+
+        val weightArr = JSONArray()
+        state.weightHistory.forEach { w ->
+            weightArr.put(
+                JSONObject()
+                    .put("epochDay", w.epochDay)
+                    .put("weightKg", w.weightKg.toDouble())
+            )
+        }
+        root.put("weightHistory", weightArr)
+
+        val claimedArr = JSONArray()
+        state.claimedAchievementIds.sorted().forEach { id ->
+            claimedArr.put(id)
+        }
+        root.put("claimedAchievementIds", claimedArr)
 
         val exArr = JSONArray()
         state.exercises.forEach { ex ->
@@ -75,6 +92,8 @@ object HunterJsonCodec {
                     .put("targetAtTime", e.targetAtTime)
                     .put("isDone", e.isDone)
                     .put("timestampMillis", e.timestampMillis)
+                    .put("feeling", e.feeling?.name ?: JSONObject.NULL)
+                    .put("calibrated", e.calibrated)
             )
         }
         root.put("questEntries", entryArr)
@@ -108,6 +127,27 @@ object HunterJsonCodec {
                     visualBuildOffset = bodyObj.optInt("visualBuildOffset", 0).coerceIn(-3, 5)
                 )
             } else BodyProfile()
+
+            val weightArr = root.optJSONArray("weightHistory") ?: JSONArray()
+            val weightHistory = buildList {
+                for (i in 0 until weightArr.length()) {
+                    val w = weightArr.getJSONObject(i)
+                    add(
+                        WeightEntry(
+                            epochDay = w.optLong("epochDay"),
+                            weightKg = w.optDouble("weightKg", bodyProfile.weightKg.toDouble()).toFloat().coerceIn(30f, 200f)
+                        )
+                    )
+                }
+            }.sortedBy { it.epochDay }
+
+            val claimedArr = root.optJSONArray("claimedAchievementIds") ?: JSONArray()
+            val claimedIds = buildSet {
+                for (i in 0 until claimedArr.length()) {
+                    val id = claimedArr.optString(i)
+                    if (id.isNotBlank()) add(id)
+                }
+            }
 
             val exArr = root.optJSONArray("exercises") ?: JSONArray()
             val exercises = buildList {
@@ -156,6 +196,9 @@ object HunterJsonCodec {
             val entries = buildList {
                 for (i in 0 until entryArr.length()) {
                     val e = entryArr.getJSONObject(i)
+                    val feeling = if (e.has("feeling") && !e.isNull("feeling")) {
+                        runCatching { SessionFeeling.valueOf(e.getString("feeling")) }.getOrNull()
+                    } else null
                     add(
                         DailyQuestEntry(
                             epochDay = e.optLong("epochDay"),
@@ -163,7 +206,9 @@ object HunterJsonCodec {
                             completedValue = e.optInt("completedValue", 0),
                             targetAtTime = e.optInt("targetAtTime", 1),
                             isDone = e.optBoolean("isDone", false),
-                            timestampMillis = e.optLong("timestampMillis", 0L)
+                            timestampMillis = e.optLong("timestampMillis", 0L),
+                            feeling = feeling,
+                            calibrated = e.optBoolean("calibrated", false)
                         )
                     )
                 }
@@ -207,6 +252,8 @@ object HunterJsonCodec {
                 remindersEnabled = root.optBoolean("remindersEnabled", true),
                 darkTheme = root.optBoolean("darkTheme", true),
                 bodyProfile = bodyProfile,
+                weightHistory = weightHistory,
+                claimedAchievementIds = claimedIds,
                 progressionSpeed = runCatching {
                     ProgressionSpeed.valueOf(root.optString("progressionSpeed", ProgressionSpeed.BALANCED.name))
                 }.getOrDefault(ProgressionSpeed.BALANCED),
@@ -252,6 +299,23 @@ class GtgStorage(private val context: Context) {
                 stream.write(HunterEngine.generateCsv(state).toByteArray(Charsets.UTF_8))
             } != null
         }.getOrDefault(false)
+    }
+
+    fun writeJsonBackupToUri(uri: Uri, state: HunterState): Boolean {
+        return runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(HunterJsonCodec.encode(state).toByteArray(Charsets.UTF_8))
+            } != null
+        }.getOrDefault(false)
+    }
+
+    fun readJsonBackupFromUri(uri: Uri): HunterState? {
+        return runCatching {
+            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.bufferedReader(Charsets.UTF_8).readText()
+            } ?: return null
+            HunterJsonCodec.decode(raw)
+        }.getOrNull()
     }
 
     companion object {

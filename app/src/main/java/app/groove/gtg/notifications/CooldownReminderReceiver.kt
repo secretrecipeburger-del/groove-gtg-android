@@ -14,15 +14,19 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.groove.gtg.MainActivity
 import app.groove.gtg.R
+import app.groove.gtg.data.GtgStorage
 import java.util.Calendar
 
 class CooldownReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val isSnoozed = intent.getBooleanExtra(EXTRA_IS_SNOOZED, false)
         val hour = intent.getIntExtra(EXTRA_HOUR, 15)
         val minute = intent.getIntExtra(EXTRA_MINUTE, 0)
 
-        // Immediately schedule tomorrow's daily workout reminder
-        ReminderScheduler.scheduleDailyReminder(context, hour, minute)
+        if (!isSnoozed) {
+            // Immediately reschedule tomorrow's regular daily alarm
+            ReminderScheduler.scheduleDailyReminder(context, hour, minute)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -44,6 +48,14 @@ class CooldownReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val snoozeIntent = Intent(context, SnoozeReminderReceiver::class.java)
+        val snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            SNOOZE_REQUEST_CODE,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_groove)
             .setContentTitle("SYSTEM: Daily Quest Ready")
@@ -51,6 +63,8 @@ class CooldownReminderReceiver : BroadcastReceiver() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
+            .addAction(0, "Start Now", contentPendingIntent)
+            .addAction(0, "Snooze 15m", snoozePendingIntent)
             .build()
 
         runCatching {
@@ -61,13 +75,38 @@ class CooldownReminderReceiver : BroadcastReceiver() {
     companion object {
         const val EXTRA_HOUR = "extra_hour"
         const val EXTRA_MINUTE = "extra_minute"
-        private const val NOTIFICATION_ID = 3000
+        const val EXTRA_IS_SNOOZED = "extra_is_snoozed"
+        const val NOTIFICATION_ID = 3000
+        private const val SNOOZE_REQUEST_CODE = 3005
+    }
+}
+
+class SnoozeReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        NotificationManagerCompat.from(context).cancel(CooldownReminderReceiver.NOTIFICATION_ID)
+        ReminderScheduler.scheduleSnoozeReminder(context, minutesFromNow = 15)
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            val state = GtgStorage(context).load()
+            if (state.remindersEnabled) {
+                ReminderScheduler.scheduleDailyReminder(
+                    context,
+                    state.reminderHour,
+                    state.reminderMinute
+                )
+            }
+        }
     }
 }
 
 object ReminderScheduler {
     const val CHANNEL_ID = "daily_quest_reminders"
     private const val REQUEST_CODE = 3001
+    private const val SNOOZE_ALARM_CODE = 3002
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -99,6 +138,7 @@ object ReminderScheduler {
         val intent = Intent(context, CooldownReminderReceiver::class.java).apply {
             putExtra(CooldownReminderReceiver.EXTRA_HOUR, hour)
             putExtra(CooldownReminderReceiver.EXTRA_MINUTE, minute)
+            putExtra(CooldownReminderReceiver.EXTRA_IS_SNOOZED, false)
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -110,6 +150,26 @@ object ReminderScheduler {
         alarmManager.setAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,
             cal.timeInMillis,
+            pendingIntent
+        )
+    }
+
+    fun scheduleSnoozeReminder(context: Context, minutesFromNow: Int = 15) {
+        ensureChannel(context)
+        val triggerAt = System.currentTimeMillis() + minutesFromNow.coerceAtLeast(1) * 60_000L
+        val intent = Intent(context, CooldownReminderReceiver::class.java).apply {
+            putExtra(CooldownReminderReceiver.EXTRA_IS_SNOOZED, true)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            SNOOZE_ALARM_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            triggerAt,
             pendingIntent
         )
     }
